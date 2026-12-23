@@ -34,13 +34,14 @@ from video_insight_plugin.core.parser_engine.exception import UnsupportedLinkErr
 from video_insight_plugin.core.parser_engine.models import (
     AudioContent,
     FileContent,
-    GraphicsContent,
+    GalleryContent,
     ImageContent,
     LivePhotoContent,
     MediaSource,
     MediaUpdate,
-    ParseResult,
     Platform,
+    Post,
+    PostReferenceContent,
     VideoContent,
 )
 from video_insight_plugin.core.send_media import (
@@ -106,23 +107,28 @@ async def _never_load():
     raise AssertionError("测试不应触发媒体加载")
 
 
-def _source(label: str) -> MediaSource:
-    return MediaSource(_never_load, url=f"https://media.example/{label}")
+def _source(label: str, *, filename: str = "") -> MediaSource:
+    return MediaSource(
+        _never_load, url=f"https://media.example/{label}", filename=filename
+    )
 
 
-def _result(contents, *, repost=None) -> ParseResult:
-    return ParseResult(
-        platform=Platform("test", "测试平台"),
+def _result(contents, *, repost=None) -> Post:
+    items = list(contents)
+    if repost is not None:
+        items.append(PostReferenceContent(repost, relation="repost"))
+    return Post(
+        Platform("test", "测试平台"),
         title="测试结果",
         url="https://example.test/post",
-        contents=list(contents),
-        repost=repost,
+        contents=items,
     )
 
 
 def _all_media_result():
     """Return a result with two candidates per kind and the first sources."""
     firsts = {kind: _source(f"{kind}-1") for kind in SEND_MEDIA_KINDS}
+    firsts["file"] = _source("file-1", filename="文件一.txt")
     contents = [
         VideoContent(firsts["video"], title="视频一"),
         VideoContent(_source("video-2"), title="视频二"),
@@ -130,8 +136,8 @@ def _all_media_result():
         ImageContent(_source("image-2"), alt="图二"),
         AudioContent(firsts["audio"], title="音频一"),
         AudioContent(_source("audio-2"), title="音频二"),
-        FileContent(firsts["file"], name="文件一.txt"),
-        FileContent(_source("file-2"), name="文件二.txt"),
+        FileContent(firsts["file"]),
+        FileContent(_source("file-2", filename="文件二.txt")),
     ]
     return _result(contents), firsts
 
@@ -196,11 +202,9 @@ class DelayedParserService:
             raise self.parse_error
         return self.result
 
-    async def load_media(self, result, *, sources=None, timeout=None):
+    async def load_media(self, *, sources=None, timeout=None):
         requested = list(sources or [])
-        self.load_calls.append(
-            {"result": result, "sources": requested, "timeout": timeout}
-        )
+        self.load_calls.append({"sources": requested, "timeout": timeout})
         for update in self._updates:
             if not requested or any(update.source is source for source in requested):
                 yield update
@@ -356,16 +360,18 @@ def test_select_send_media_takes_only_first_candidate_of_each_requested_kind():
     assert all(item.content is not result.contents[7] for item in selected)
 
 
-def test_select_send_media_maps_graphics_to_image_and_skips_live_photo():
-    graphics = GraphicsContent(_source("graphics-1"), text="图文一")
+def test_select_send_media_expands_gallery_to_image_and_skips_live_photo():
+    gallery_image = ImageContent(_source("gallery-1"), alt="图文一")
+    gallery = GalleryContent(items=(gallery_image,))
     live = LivePhotoContent(_source("live-1"))
-    result = _result([graphics, LivePhotoContent(_source("live-2")), live])
+    result = _result([gallery, LivePhotoContent(_source("live-2")), live])
 
     selected, missing = select_send_media(result, ("image", "file"))
 
-    assert [item.content for item in selected] == [graphics]
-    assert selected[0].kind == "graphics"
+    assert [item.content for item in selected] == [gallery_image]
+    assert selected[0].kind == "image"
     assert send_kind_for_media_kind(selected[0].kind) == "image"
+    assert all(item.content is not live for item in selected)
     assert missing == ["file"]
 
 
@@ -376,7 +382,7 @@ def test_select_send_media_walks_repost_and_keeps_request_order_for_missing():
     repost = _result(
         [
             ImageContent(_source("i1"), alt="图"),
-            FileContent(_source("f1"), name="附件.txt"),
+            FileContent(_source("f1", filename="附件.txt")),
             VideoContent(_source("v2"), title="重复视频"),
         ]
     )

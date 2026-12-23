@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import asynccontextmanager, contextmanager
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
+import blitz_py
 import pytest
 
 pytest.importorskip("core.plugin")
 
+from _parser_support import make_engine_config
 from _support import (
     FakeAdapter,
     FakePluginContext,
@@ -29,13 +32,14 @@ from video_insight_plugin.core.parser_engine.exception import (
     UnsupportedLinkError,
 )
 from video_insight_plugin.core.parser_engine.models import (
+    Author,
+    ImageContent,
     MediaSource,
     MediaUpdate,
     Platform,
-    SearchBatch,
-    SearchResult,
+    Post,
 )
-from video_insight_plugin.core.parser_engine.service import ParserService
+from video_insight_plugin.core.parser_engine.service import ParserService, SearchBatch
 from video_insight_plugin.core.search_output import (
     SEARCH_UNTRUSTED_PREFIX,
     SEARCH_UNTRUSTED_SUFFIX,
@@ -87,31 +91,53 @@ def _unwrap(output: str) -> dict:
     return payload
 
 
+_PLATFORM_NAMES = {
+    "bilibili": "哔哩哔哩",
+    "douyin": "抖音",
+    "weibo": "微博",
+    "github": "GitHub",
+}
+
+
+async def _unused_thumbnail_loader() -> Path:
+    raise AssertionError("搜索媒体不应通过 MediaSource 的本地加载函数下载")
+
+
 def _result(
     index: int,
     *,
     platform: str = "bilibili",
     thumbnail: str | None = None,
     url: str | None = None,
-) -> SearchResult:
+) -> Post:
     if url is None:
         if platform == "douyin":
             url = f"https://www.douyin.com/video/700000{index}"
         else:
             url = f"https://www.bilibili.com/video/BV1test{index}"
-    if thumbnail is None:
-        thumbnail = f"https://i0.hdslb.com/bfs/archive/{index}.jpg"
-    return SearchResult(
-        platform=platform,
-        item_id=f"BV1test{index}",
+    cover = None
+    if thumbnail != "":
+        if thumbnail is None:
+            thumbnail = f"https://i0.hdslb.com/bfs/archive/{index}.jpg"
+        cover = ImageContent(
+            MediaSource.from_url(thumbnail, _unused_thumbnail_loader)
+        )
+    return Post(
+        platform=Platform(platform, _PLATFORM_NAMES.get(platform, platform)),
+        source_id=f"BV1test{index}",
         title=f"候选标题 {index}",
         url=url,
-        subtitle=f"候选简介 {index}",
-        thumbnail=thumbnail,
-        author=f"UP主 {index}",
-        duration="01:23",
-        play_count=10000 + index,
+        summary=f"候选简介 {index}",
+        author=Author(f"UP主 {index}"),
+        cover=cover,
+        duration=83,
+        view_count=10000 + index,
     )
+
+
+def _cover_url(result: Post) -> str:
+    assert result.cover is not None
+    return result.cover.source.url
 
 
 def _make_thumb(path: Path, color=(200, 80, 80), size=(64, 48)) -> Path:
@@ -163,7 +189,6 @@ class FakeSearchParser:
         self.search_calls: list[dict] = []
         self.thumbnail_calls: list[dict] = []
         self.parse_calls: list[dict] = []
-        self.load_calls: list[dict] = []
         self.search_cancelled = False
         self.thumbnail_cancelled = False
 
@@ -212,8 +237,11 @@ class FakeSearchParser:
             attempted_platforms=attempted,
         )
 
-    async def load_search_thumbnail(self, result, *, timeout=None):
-        self.thumbnail_calls.append({"url": result.thumbnail, "timeout": timeout})
+    async def load_media(self, *, sources, timeout=None):
+        """按新服务签名产出缩略图结果；只记录候选封面加载。"""
+        source = next(iter(sources))
+        url = source.url
+        self.thumbnail_calls.append({"url": url, "timeout": timeout})
         if self.thumb_delay:
             try:
                 await asyncio.sleep(self.thumb_delay)
@@ -221,15 +249,19 @@ class FakeSearchParser:
                 self.thumbnail_cancelled = True
                 raise
         if self.thumb_error is not None:
-            raise self.thumb_error
-        outcome = self.thumbs.get(result.thumbnail)
+            yield MediaUpdate(source, error=self.thumb_error)
+            return
+        outcome = self.thumbs.get(url)
         if outcome is None:
-            return None
+            # 模拟来源没有产出本地文件：主流程会记录 download 失败并使用占位封面。
+            yield MediaUpdate(source)
+            return
         if isinstance(outcome, BaseException):
-            raise outcome
+            yield MediaUpdate(source, error=outcome)
+            return
         path = Path(outcome)
-        return MediaUpdate(
-            source=MediaSource(path=path),
+        yield MediaUpdate(
+            source=source,
             path=path,
             size_bytes=path.stat().st_size,
         )
@@ -237,10 +269,6 @@ class FakeSearchParser:
     async def parse_url(self, *args, **kwargs):
         self.parse_calls.append({"args": args, "kwargs": kwargs})
         raise AssertionError("search_media must not parse any link")
-
-    def load_media(self, *args, **kwargs):
-        self.load_calls.append({"args": args, "kwargs": kwargs})
-        raise AssertionError("search_media must not download any media")
 
     async def terminate(self) -> None:
         return None
@@ -288,7 +316,7 @@ def test_search_media_returns_numbered_candidates_and_sends_card(
         results = [_result(i) for i in (1, 2, 3)]
         thumbs = {}
         for index, result in enumerate(results, start=1):
-            thumbs[result.thumbnail] = _make_thumb(
+            thumbs[_cover_url(result)] = _make_thumb(
                 tmp_path / "thumbs" / f"{index}.jpg",
                 color=(40 * index, 80, 120),
             )
@@ -348,7 +376,7 @@ def test_search_media_returns_numbered_candidates_and_sends_card(
             ]
             assert payload["candidates"][0]["title"] == "候选标题 1"
             assert payload["candidates"][0]["author"] == "UP主 1"
-            assert payload["candidates"][0]["duration"] == "01:23"
+            assert payload["candidates"][0]["duration"] == "1:23"
             assert payload["candidates"][0]["play_count"] == 10001
             assert payload["candidates"][0]["subtitle"] == "候选简介 1"
 
@@ -370,13 +398,12 @@ def test_search_media_returns_numbered_candidates_and_sends_card(
             assert captured["caption"] == "搜索候选缩略图"
             assert captured["format"] == "JPEG"
             assert captured["mode"] == "RGB"
-            # 默认每行 3 张卡片：300*3 + 16*4 宽，250 + 16*2 高。
-            assert captured["size"] == (964, 282)
+            # Blitz 默认主题每行 3 张卡片，三张有封面的候选按 3 列网格渲染。
+            assert captured["size"] == (952, 282)
             assert len(ctx.sent) == 1
             assert [entry[0] for entry in ctx.log] == ["send"]
             assert not list((plugin._work_root).glob("search_candidates_*.jpg"))
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert plugin._tasks._records == {}
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
@@ -392,7 +419,7 @@ def test_search_media_reuses_same_batch_card_and_keeps_cache_for_new_batches(
         results = [_result(1), _result(2)]
         thumbs = {}
         for index, result in enumerate(results, start=1):
-            thumbs[result.thumbnail] = _make_thumb(
+            thumbs[_cover_url(result)] = _make_thumb(
                 tmp_path / "thumbs" / f"{index}.jpg",
                 color=(40 * index, 80, 120),
             )
@@ -441,7 +468,7 @@ def test_search_media_reuses_same_batch_card_and_keeps_cache_for_new_batches(
 
             new_result = _result(3)
             parser.results = [new_result]
-            parser.thumbs[new_result.thumbnail] = _make_thumb(
+            parser.thumbs[_cover_url(new_result)] = _make_thumb(
                 tmp_path / "thumbs" / "3.jpg", color=(130, 60, 90)
             )
             replaced = _unwrap(await plugin._tool_search_media(event, keyword="新批次"))
@@ -451,7 +478,6 @@ def test_search_media_reuses_same_batch_card_and_keeps_cache_for_new_batches(
             assert len(parser.thumbnail_calls) == 5
             assert len(ctx.sent) == 3
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
 
@@ -517,7 +543,6 @@ def test_parse_link_candidate_index_uses_latest_search_without_research(
             assert len(parser.thumbnail_calls) == 2
             assert len(ctx.sent) == 2
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
 
@@ -569,7 +594,6 @@ def test_search_media_retries_after_card_failure_then_skips_duplicate(
             assert len(parser.thumbnail_calls) == 2
             assert len(ctx.sent) == 1
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
 
@@ -662,7 +686,6 @@ def test_search_media_platform_selection_and_argument_errors(tmp_path, ffmpeg_to
             assert parser.search_calls == []
             assert len(ctx.sent) == 1
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
 
@@ -735,7 +758,6 @@ def test_search_media_errors_and_empty_results_are_readable(tmp_path, ffmpeg_too
 
             assert ctx.sent == []
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
 
@@ -763,7 +785,6 @@ def test_search_media_slices_results_to_default_limit(tmp_path, ffmpeg_tools):
             assert parser.thumbnail_calls == []
             assert parser.search_calls[0]["count"] == 9
             assert parser.parse_calls == []
-            assert parser.load_calls == []
 
     asyncio.run(scenario())
 
@@ -784,7 +805,6 @@ def test_search_media_slow_search_is_cancelled_with_text_only(tmp_path, ffmpeg_t
             assert ctx.sent == []
             assert parser.thumbnail_calls == []
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
 
@@ -817,7 +837,6 @@ def test_search_media_slow_thumbnail_falls_back_to_text(tmp_path, ffmpeg_tools):
             assert ctx.sent == []
             assert not list(plugin._work_root.glob("search_candidates_*.jpg"))
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
 
@@ -831,7 +850,7 @@ def test_search_media_slow_send_reports_unconfirmed_without_claiming_image(
         adapter = FakeAdapter()
         result = _result(1)
         thumb = _make_thumb(tmp_path / "thumb.jpg")
-        parser = FakeSearchParser(results=[result], thumbs={result.thumbnail: thumb})
+        parser = FakeSearchParser(results=[result], thumbs={_cover_url(result): thumb})
         async with _running(
             tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
         ) as (plugin, ctx):
@@ -855,7 +874,6 @@ def test_search_media_slow_send_reports_unconfirmed_without_claiming_image(
             assert ctx.sent == []
             assert not list(plugin._work_root.glob("search_candidates_*.jpg"))
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
 
@@ -869,7 +887,7 @@ def test_search_media_send_failure_or_unconfirmed_degrades_to_text(
         adapter = FakeAdapter()
         result = _result(1)
         thumb = _make_thumb(tmp_path / "thumb.jpg")
-        parser = FakeSearchParser(results=[result], thumbs={result.thumbnail: thumb})
+        parser = FakeSearchParser(results=[result], thumbs={_cover_url(result): thumb})
         async with _running(
             tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
         ) as (plugin, ctx):
@@ -897,7 +915,6 @@ def test_search_media_send_failure_or_unconfirmed_degrades_to_text(
             assert payload["candidate_count"] == 1
             assert not list(plugin._work_root.glob("search_candidates_*.jpg"))
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
 
@@ -908,7 +925,7 @@ def test_search_card_skips_rendering_when_budget_is_exhausted(tmp_path, ffmpeg_t
     async def scenario():
         adapter = FakeAdapter()
         result = _result(1)
-        parser = FakeSearchParser(results=[result], thumbs={result.thumbnail: None})
+        parser = FakeSearchParser(results=[result], thumbs={_cover_url(result): None})
         http = FakeHTTP()
         async with _running(tmp_path, ffmpeg_tools, parser, http, adapter=adapter) as (
             plugin,
@@ -929,7 +946,7 @@ def test_search_card_skips_rendering_when_budget_is_exhausted(tmp_path, ffmpeg_t
     asyncio.run(scenario())
 
 
-def test_search_media_cover_failures_render_text_only_cards(
+def test_search_media_cover_failures_keep_placeholder_cards(
     tmp_path, ffmpeg_tools, monkeypatch
 ):
     async def scenario():
@@ -942,13 +959,13 @@ def test_search_media_cover_failures_render_text_only_cards(
         parser = FakeSearchParser(
             results=results,
             thumbs={
-                results[0].thumbnail: good,
-                results[1].thumbnail: broken,
-                # 第三张封面没有产物，卡片只显示文字，不画灰块。
-                results[2].thumbnail: None,
+                _cover_url(results[0]): good,
+                _cover_url(results[1]): broken,
+                # 第三张封面校验失败，候选卡保留灰色占位，仍照常发送。
+                _cover_url(results[2]): None,
             },
         )
-        http = FakeHTTP(fail_urls=[results[2].thumbnail])
+        http = FakeHTTP(fail_urls=[_cover_url(results[2])])
         async with _running(tmp_path, ffmpeg_tools, parser, http, adapter=adapter) as (
             plugin,
             ctx,
@@ -963,7 +980,6 @@ def test_search_media_cover_failures_render_text_only_cards(
             # 校验失败的封面根本不会进入下载，另两张会尝试加载。
             assert len(parser.thumbnail_calls) == 2
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
             diagnostics = [
@@ -981,7 +997,7 @@ def test_search_media_cover_failures_render_text_only_cards(
     asyncio.run(scenario())
 
 
-def test_search_media_all_cover_failures_render_text_only_card_and_log_stages(
+def test_search_media_all_cover_failures_keep_placeholder_cards_and_log_stages(
     tmp_path, ffmpeg_tools, monkeypatch
 ):
     async def scenario():
@@ -1001,12 +1017,12 @@ def test_search_media_all_cover_failures_render_text_only_card_and_log_stages(
         parser = FakeSearchParser(
             results=results,
             thumbs={
-                download.thumbnail: RuntimeError("download exploded"),
-                corrupt.thumbnail: corrupt_path,
-                oversized_result.thumbnail: oversized_path,
+                _cover_url(download): RuntimeError("download exploded"),
+                _cover_url(corrupt): corrupt_path,
+                _cover_url(oversized_result): oversized_path,
             },
         )
-        http = FakeHTTP(fail_urls=[safe_http.thumbnail])
+        http = FakeHTTP(fail_urls=[_cover_url(safe_http)])
         async with _running(tmp_path, ffmpeg_tools, parser, http, adapter=adapter) as (
             plugin,
             ctx,
@@ -1021,12 +1037,11 @@ def test_search_media_all_cover_failures_render_text_only_card_and_log_stages(
             assert len(ctx.sent) == 1
             assert len(http.calls) == 4
             assert [call["url"] for call in parser.thumbnail_calls] == [
-                download.thumbnail,
-                corrupt.thumbnail,
-                oversized_result.thumbnail,
+                _cover_url(download),
+                _cover_url(corrupt),
+                _cover_url(oversized_result),
             ]
             assert parser.parse_calls == []
-            assert parser.load_calls == []
             assert ctx.event_bus.events == []
             assert ctx.publish_notice_calls == []
 
@@ -1063,10 +1078,10 @@ def test_search_media_download_http_and_timeout_stages_are_diagnosed(
         parser = FakeSearchParser(
             results=[http_error, timeout],
             thumbs={
-                http_error.thumbnail: RuntimeError(
+                _cover_url(http_error): RuntimeError(
                     "HTTP 412 https://user:pass@cdn.example/thumb.jpg?token=secret"
                 ),
-                timeout.thumbnail: TimeoutError("timed out"),
+                _cover_url(timeout): TimeoutError("timed out"),
             },
         )
         async with _running(
@@ -1079,7 +1094,6 @@ def test_search_media_download_http_and_timeout_stages_are_diagnosed(
             assert "候选图已发送到当前聊天" in payload["candidate_image_note"]
             assert len(ctx.sent) == 1
             assert parser.parse_calls == []
-            assert parser.load_calls == []
 
             diagnostics = [
                 text
@@ -1110,7 +1124,7 @@ def test_search_media_render_failure_logs_render_stage(
         adapter = FakeAdapter()
         result = _result(1)
         thumb = _make_thumb(tmp_path / "thumb.jpg")
-        parser = FakeSearchParser(results=[result], thumbs={result.thumbnail: thumb})
+        parser = FakeSearchParser(results=[result], thumbs={_cover_url(result): thumb})
         async with _running(
             tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
         ) as (plugin, ctx):
@@ -1150,7 +1164,7 @@ def test_search_media_send_failure_logs_send_stage_diagnostics(
         adapter = FakeAdapter()
         result = _result(1)
         thumb = _make_thumb(tmp_path / "thumb.jpg")
-        parser = FakeSearchParser(results=[result], thumbs={result.thumbnail: thumb})
+        parser = FakeSearchParser(results=[result], thumbs={_cover_url(result): thumb})
         async with _running(
             tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
         ) as (plugin, ctx):
@@ -1191,7 +1205,7 @@ def test_search_card_write_failure_is_reported_without_sending(
         adapter = FakeAdapter()
         result = _result(1)
         thumb = _make_thumb(tmp_path / "thumb.jpg")
-        parser = FakeSearchParser(results=[result], thumbs={result.thumbnail: thumb})
+        parser = FakeSearchParser(results=[result], thumbs={_cover_url(result): thumb})
         async with _running(
             tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
         ) as (plugin, ctx):
@@ -1250,69 +1264,207 @@ def test_search_card_diagnostics_sanitize_urls_and_hosts():
     assert "hosts=-" in empty.format_summary()
 
 
-def _assert_white_top_strip(picture, *, card_x: int, card_y: int) -> None:
-    """确认卡片顶部是白底，而不是旧版 #e5e5e5 灰色占位块。"""
-    rgb = picture.convert("RGB")
-    for x in range(card_x + 40, card_x + 260, 10):
-        for y in range(card_y + 2, card_y + 6):
-            pixel = rgb.getpixel((x, y))
-            assert min(pixel) >= 247, (x, y, pixel)
-            assert all(abs(channel - 229) > 12 for channel in pixel)
-
-
-def test_search_renderer_renders_numbered_grid_with_text_only_cards(tmp_path):
+def test_search_renderer_renders_numbered_grid_with_placeholders_and_previews(
+    tmp_path, monkeypatch
+):
     async def scenario():
-        results = [_result(i) for i in range(1, 5)]
-        good = _make_thumb(tmp_path / "good.jpg", size=(120, 80))
-        oversized = tmp_path / "oversized.jpg"
-        oversized.write_bytes(b"x" * (5 * 1024 * 1024 + 1))
-        outcomes = {
-            results[0].item_id: good,
-            results[1].item_id: RuntimeError("failed cover"),
-            results[2].item_id: None,
-            results[3].item_id: oversized,
-        }
+        config = make_engine_config(tmp_path)
+        renderer = SearchCandidateRenderer(config)
+        documents: list[str] = []
+        render_jpeg = blitz_py.render_jpeg
 
-        async def loader(result):
-            outcome = outcomes[result.item_id]
-            if isinstance(outcome, BaseException):
-                raise outcome
-            return outcome
+        def capture_markup(document, **options):
+            documents.append(document)
+            return render_jpeg(document, **options)
 
-        renderer = SearchCandidateRenderer(cards_per_row=2)
-        data = await renderer.render(results, thumbnail_loader=loader)
-        assert data[:2] == bytes((0xFF, 0xD8))
-        with PILImage.open(BytesIO(data)) as picture:
+        monkeypatch.setattr(blitz_py, "render_jpeg", capture_markup)
+        platform = Platform("bilibili", "Bilibili")
+        results = [
+            Post(
+                platform,
+                contents=None,
+                source_id=f"BV1xx411c7m{index}",
+                title=f"Video {index}",
+                url=f"https://www.bilibili.com/video/BV1xx411c7m{index}",
+                author=Author("Creator"),
+                duration=201,
+                view_count=12000,
+                like_count=2300,
+            )
+            for index in range(4)
+        ]
+        # 第一条有封面但本次没有可用缩略图，卡片保留灰色占位而不是退回纯文字。
+        results[0].cover = ImageContent(
+            MediaSource.from_path(config.temp_dir / "cover.jpg")
+        )
+        results[1].summary = "Excerpt <3"
+        results[2].summary = results[2].title
+        results[3].title = "A long title without an excerpt. " * 30
+
+        image_bytes = await renderer.render(dict(enumerate(results, 1)), thumbnails={})
+
+        (document,) = documents
+        assert document.count("3:21") == len(results)
+        assert document.count("1.2万") == len(results)
+        assert document.count("2.3k") == len(results)
+        # 每张卡有播放和点赞两个图标，另有封面占位一个 SVG。
+        assert document.count("<svg ") == 2 * len(results) + 1
+        cards = document.split("<article")[1:]
+        assert len(cards) == len(results)
+        for card in cards:
+            assert card.index('title="播放量"') < card.index('title="点赞量"')
+        missing_image, with_summary, matching_summary, title_only = cards
+        assert 'class="cover-placeholder"' in missing_image
+        assert '<div class="title">Video 1</div>' in with_summary
+        assert '<div id="cover-preview-text-2">Excerpt &lt;3</div>' in with_summary
+        assert with_summary.count("Excerpt &lt;3") == 1
+        assert matching_summary.count("Video 2") == 1
+        assert 'class="title"' not in matching_summary
+        assert 'class="title"' not in title_only
+        assert 'class="cover-preview-title"' in title_only
+        preview_match = re.search(
+            r'<div[^>]*class="cover-preview-title"[^>]*>(.*?)</div>',
+            title_only,
+            re.S,
+        )
+        assert preview_match is not None
+        preview_text = preview_match.group(1)
+        assert preview_text.startswith("A long title without an excerpt.")
+        assert preview_text.endswith("…")
+        assert len(preview_text) < len(results[3].title.strip())
+        assert document.count('<span class="subtitle">Creator</span>') == len(results)
+        assert all(
+            f'<span class="index">{index}</span>' in document
+            for index in range(1, 5)
+        )
+        with PILImage.open(BytesIO(image_bytes)) as picture:
             assert picture.format == "JPEG"
             assert picture.mode == "RGB"
-            # 第一行有一张带封面卡（高 250），第二行两张纯文字卡（各高 82）。
-            # 行高按该行最高卡计算：宽 648，总高 (250+32)+(82+32)=396。
-            assert picture.size == (648, 396)
-            # 第一行缺封面卡底部对齐：y = 16 + 250 - 82 = 184；第二行从 298 开始。
-            _assert_white_top_strip(picture, card_x=16 + 316, card_y=184)
-            _assert_white_top_strip(picture, card_x=16, card_y=298)
-            _assert_white_top_strip(picture, card_x=16 + 316, card_y=298)
+            # Blitz 默认主题每行 3 张卡片，4 条候选排两行。
+            assert picture.size == (952, 542)
 
-        # 全部封面失败时仍生成纯文字卡，数量为 1 时为单行单卡片（高 82）。
-        async def failing_loader(result):
-            raise RuntimeError("no covers")
+    asyncio.run(scenario())
 
-        one = await renderer.render([results[1]], thumbnail_loader=failing_loader)
-        with PILImage.open(BytesIO(one)) as picture:
+
+def test_search_renderer_renders_text_only_cards_when_all_candidates_lack_covers(
+    tmp_path, monkeypatch
+):
+    async def scenario():
+        config = make_engine_config(tmp_path)
+        renderer = SearchCandidateRenderer(config)
+        documents: list[str] = []
+        render_jpeg = blitz_py.render_jpeg
+
+        def capture_markup(document, **options):
+            documents.append(document)
+            return render_jpeg(document, **options)
+
+        monkeypatch.setattr(blitz_py, "render_jpeg", capture_markup)
+        platform = Platform("github", "GitHub")
+        summary = "Repository description. " * 50
+        results = {
+            3: Post(
+                platform,
+                title="First",
+                summary=summary,
+                author=Author("Owner"),
+            ),
+            5: Post(platform, title="Second"),
+        }
+
+        image_bytes = await renderer.render(results, thumbnails={})
+
+        (document,) = documents
+        first, second = document.split('<article class="text-result">')[1:]
+        assert '<span class="text-result-number">3</span>' in first
+        assert f'<div class="text-result-summary">{summary}</div>' in first
+        assert "<span>Owner</span>" in first
+        assert '<span class="text-result-number">5</span>' in second
+        assert "text-result-summary" not in second and "text-result-meta" not in second
+        assert "cover-placeholder" not in document
+        with PILImage.open(BytesIO(image_bytes)) as picture:
             assert picture.format == "JPEG"
-            assert picture.size == (648, 114)
-            _assert_white_top_strip(picture, card_x=16, card_y=16)
+            assert picture.width == 752
+            assert picture.height < 250
 
-        # 每行 3 张时：9 条全失败按 3 行纯文字卡排列，不跳过发送或因灰图报错。
-        nine = [_result(i) for i in range(1, 10)]
-        data = await SearchCandidateRenderer(cards_per_row=3).render(
-            nine, thumbnail_loader=failing_loader
+    asyncio.run(scenario())
+
+
+def test_search_renderer_local_thumbnail_fills_cover(tmp_path):
+    async def scenario():
+        config = make_engine_config(tmp_path)
+        renderer = SearchCandidateRenderer(config)
+        path = tmp_path / "cover.png"
+        PILImage.new("RGB", (20, 40), "#ed4637").save(path)
+        source = MediaSource.from_path(path)
+        result = Post(
+            Platform("bilibili", "Bilibili"),
+            contents=None,
+            source_id="BV1xx411c7mD",
+            title="Example",
+            url="https://www.bilibili.com/video/BV1xx411c7mD",
+            cover=ImageContent(source),
         )
-        with PILImage.open(BytesIO(data)) as picture:
-            assert picture.size == (964, 342)
 
+        rendered = await renderer.render({1: result}, thumbnails={source: path})
+        with PILImage.open(BytesIO(rendered)) as picture:
+            assert picture.format == "JPEG"
+            for x in (21, 166, 310):
+                red, green, blue = picture.getpixel((x, 100))
+                assert red > 210 and green < 105 and blue < 90
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("with_cover", [False, True])
+def test_search_renderer_author_avatar_is_next_to_name(
+    tmp_path, monkeypatch, with_cover
+):
+    async def scenario():
+        config = make_engine_config(tmp_path)
+        renderer = SearchCandidateRenderer(config)
+        path = tmp_path / "avatar.png"
+        PILImage.new("RGB", (32, 32), "red").save(path)
+        source = MediaSource.from_path(path)
+        platform = Platform("github", "GitHub")
+        results = {
+            1: Post(
+                platform,
+                title="One",
+                author=Author("Owner", avatar=source),
+                cover=ImageContent(source) if with_cover else None,
+            ),
+            2: Post(
+                platform,
+                title="Two",
+                author=Author(
+                    "Other", avatar=MediaSource.from_path(tmp_path / "missing.png")
+                ),
+            ),
+        }
+        render_jpeg = blitz_py.render_jpeg
+
+        def check_avatar(document, **options):
+            assert (
+                '<img class="search-avatar" src="avatar-1.png" alt="">Owner' in document
+            )
+            assert "avatar-1.png" in options["resources"]
+            assert "avatar-2.png" not in document
+            assert ">Other</span>" in document
+            return render_jpeg(document, **options)
+
+        monkeypatch.setattr(blitz_py, "render_jpeg", check_avatar)
+        data = await renderer.render(results, thumbnails={source: path})
+        assert data[:2] == bytes((0xFF, 0xD8))
+
+    asyncio.run(scenario())
+
+
+def test_search_renderer_rejects_empty_candidates(tmp_path):
+    async def scenario():
+        renderer = SearchCandidateRenderer(make_engine_config(tmp_path))
         with pytest.raises(ValueError, match="Search results are empty"):
-            await renderer.render([], thumbnail_loader=loader)
+            await renderer.render({}, thumbnails={})
 
     asyncio.run(scenario())
 
@@ -1325,14 +1477,12 @@ class _StubSearchParser:
         *,
         results=(),
         search_error=None,
-        thumbnail_source=None,
         searchable=True,
     ):
         self.platform = Platform(name, display_name)
         self.supports_search = searchable
         self.results = list(results)
         self.search_error = search_error
-        self.thumbnail_source = thumbnail_source
         self.search_calls = []
 
     async def search(self, keyword, *, page=1, count=10):
@@ -1340,9 +1490,6 @@ class _StubSearchParser:
         if self.search_error is not None:
             raise self.search_error
         return list(self.results)
-
-    def search_thumbnail(self, result):
-        return self.thumbnail_source
 
 
 def _service_with(parsers, *, max_size=1024):
@@ -1370,10 +1517,10 @@ def test_parser_service_search_orchestration_and_platform_resolution():
         service = _service_with([first, broken, weibo, after])
 
         assert service.searchable_platforms() == [
-            "bilibili",
-            "douyin",
-            "weibo",
-            "github",
+            Platform("bilibili", "哔哩哔哩"),
+            Platform("douyin", "抖音"),
+            Platform("weibo", "微博"),
+            Platform("github", "GitHub"),
         ]
         assert service.search_platform_choices() == [
             ("bilibili", "哔哩哔哩"),
@@ -1396,7 +1543,7 @@ def test_parser_service_search_orchestration_and_platform_resolution():
             "douyin",
             "weibo",
         ]
-        assert [result.item_id for result in batch.results] == [
+        assert [result.source_id for result in batch.results] == [
             "BV1test1",
             "BV1test2",
         ]
@@ -1414,7 +1561,7 @@ def test_parser_service_search_orchestration_and_platform_resolution():
         )
         assert selected.platform == "douyin"
         assert selected.attempted_platforms == ["douyin"]
-        assert [result.item_id for result in selected.results] == ["BV1test5"]
+        assert [result.source_id for result in selected.results] == ["BV1test5"]
         assert other.search_calls == []
         assert douyin.search_calls == [{"keyword": "猫咪", "page": 1, "count": 5}]
 
@@ -1447,17 +1594,13 @@ def test_parser_service_load_search_thumbnail_checks_size_and_missing(
     tmp_path,
 ):
     async def scenario():
-        result = _result(1, thumbnail="https://i0.hdslb.com/cover.jpg")
+        result = _result(1, thumbnail="")
         thumb = _make_thumb(tmp_path / "cover.jpg")
-        parser = _StubSearchParser(
-            "bilibili",
-            "哔哩哔哩",
-            results=[result],
-            thumbnail_source=MediaSource(path=thumb),
-        )
+        result.cover = ImageContent(MediaSource.from_path(thumb))
+        parser = _StubSearchParser("bilibili", "哔哩哔哩", results=[result])
         service = _service_with([parser], max_size=1024)
 
-        assert service.search_thumbnail(result) is not None
+        assert service.search_thumbnail(result) is result.cover.source
         update = await service.load_search_thumbnail(result, timeout=1.0)
         assert update is not None
         assert update.path == thumb
@@ -1469,13 +1612,14 @@ def test_parser_service_load_search_thumbnail_checks_size_and_missing(
         assert limited is not None
         assert isinstance(limited.error, SizeLimitException)
 
-        parser.thumbnail_source = None
-        assert service.search_thumbnail(result) is None
-        assert await service.load_search_thumbnail(result) is None
-
+        # 缩略图来源只来自 Post.cover，不依赖解析器注册表。
         service._parsers.clear()
-        assert service.search_thumbnail(result) is None
-        assert await service.load_search_thumbnail(result) is None
+        assert service.search_thumbnail(result) is result.cover.source
+        assert (await service.load_search_thumbnail(result)).path == thumb
+
+        missing = _result(2, thumbnail="")
+        assert service.search_thumbnail(missing) is None
+        assert await service.load_search_thumbnail(missing) is None
 
     asyncio.run(scenario())
 
@@ -1483,20 +1627,36 @@ def test_parser_service_load_search_thumbnail_checks_size_and_missing(
 def test_search_settings_clamp_and_tool_budget(tmp_path, ffmpeg_tools):
     async def scenario():
         base = make_base_config(Path(ffmpeg_tools.ffmpeg).parent)
+        defaults = load_settings(base)
+        assert defaults.parser_search_count == 18
+        assert defaults.search_result_limit == 9
+        assert defaults.search_budget_sec == 45.0
+
+        search_count_low = load_settings(
+            merge_config(base, {"section_parser": {"search_count": 0}})
+        )
+        assert search_count_low.parser_search_count == 1
+        search_count_high = load_settings(
+            merge_config(base, {"section_parser": {"search_count": 99}})
+        )
+        assert search_count_high.parser_search_count == 20
+        search_count_invalid = load_settings(
+            merge_config(base, {"section_parser": {"search_count": "bad"}})
+        )
+        assert search_count_invalid.parser_search_count == 18
+
         low = load_settings(
             merge_config(
                 base,
                 {
                     "section_search": {
                         "result_limit": 0,
-                        "cards_per_row": 0,
                         "budget_sec": 1,
                     }
                 },
             )
         )
         assert low.search_result_limit == 1
-        assert low.search_cards_per_row == 1
         assert low.search_budget_sec == 5.0
 
         high = load_settings(
@@ -1505,14 +1665,12 @@ def test_search_settings_clamp_and_tool_budget(tmp_path, ffmpeg_tools):
                 {
                     "section_search": {
                         "result_limit": 99,
-                        "cards_per_row": 9,
                         "budget_sec": 999,
                     }
                 },
             )
         )
         assert high.search_result_limit == 18
-        assert high.search_cards_per_row == 5
         assert high.search_budget_sec == 50.0
 
         fractional = load_settings(
@@ -1521,14 +1679,12 @@ def test_search_settings_clamp_and_tool_budget(tmp_path, ffmpeg_tools):
                 {
                     "section_search": {
                         "result_limit": 12,
-                        "cards_per_row": 4,
                         "budget_sec": 12.5,
                     }
                 },
             )
         )
         assert fractional.search_result_limit == 12
-        assert fractional.search_cards_per_row == 4
         assert fractional.search_budget_sec == 12.5
 
         invalid = load_settings(
@@ -1537,14 +1693,12 @@ def test_search_settings_clamp_and_tool_budget(tmp_path, ffmpeg_tools):
                 {
                     "section_search": {
                         "result_limit": "bad",
-                        "cards_per_row": None,
                         "budget_sec": "nan",
                     }
                 },
             )
         )
         assert invalid.search_result_limit == 9
-        assert invalid.search_cards_per_row == 3
         assert invalid.search_budget_sec == 45.0
 
         adapter = FakeAdapter()

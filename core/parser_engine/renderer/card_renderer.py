@@ -1,0 +1,692 @@
+"""Render ordered post previews and paginate them to fit the chat."""
+
+import asyncio
+import re
+from collections import deque
+from collections.abc import Iterator
+from contextlib import aclosing
+from dataclasses import dataclass, replace
+from datetime import datetime
+from itertools import groupby, islice
+from math import isfinite
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+import blitz_py
+from markupsafe import Markup
+
+from ..compat import logger
+
+from ..config import PluginConfig
+from ..models import (
+    AudioContent,
+    Comment,
+    FileContent,
+    GalleryContent,
+    ImageContent,
+    LinkContent,
+    LivePhotoContent,
+    LiveRoomContent,
+    MarkdownContent,
+    MediaSource,
+    PollContent,
+    Post,
+    PostReferenceContent,
+    StickerContent,
+    TextContent,
+    VideoContent,
+)
+from ..utils.chat import (
+    format_live_details,
+    live_preview,
+    reference_heading,
+    reply_display_name,
+)
+from ..utils.counts import interaction_count_labels
+from ..utils.gallery import iter_content_items
+from ..utils.markdown import render_markdown
+from ..utils.time import format_duration, format_friendly_time
+from .images import RenderImage, read_image
+from .theme import load_theme
+
+if TYPE_CHECKING:
+    from ..service import ParserService
+
+type _Block = Markup | TextContent
+
+
+class _ImageDescription(TextContent):
+    """Visible text associated with an image."""
+
+    __slots__ = ()
+
+
+class _VideoSummary(TextContent):
+    """Video description styled separately from the post body."""
+
+    __slots__ = ()
+
+
+class _VideoAISummary(_VideoSummary):
+    """AI summary with a separate section label."""
+
+    __slots__ = ()
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedCard:
+    """Rendered pages and identities of the text blocks and images they display."""
+
+    paths: tuple[Path, ...]
+    images: frozenset[MediaSource]
+    content_ids: frozenset[int] = frozenset()
+    comment_paths: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _FittedImage:
+    src: str
+    width: int
+    height: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Asset:
+    key: str
+    image: RenderImage
+
+    def fit(self, size: tuple[int, int], *, upscale: bool = False) -> _FittedImage:
+        scale = min(size[0] / self.image.width, size[1] / self.image.height)
+        if not upscale:
+            scale = min(1, scale)
+        width = max(1, round(self.image.width * scale))
+        height = max(1, round(self.image.height * scale))
+        return _FittedImage(self.key, width, height)
+
+
+class PostCardRenderer:
+    """Render local chat cards from posts."""
+
+    DEFAULT_CARD_WIDTH = 800
+    GALLERY_PREVIEW_COUNT = 9
+
+    def __init__(
+        self,
+        config: PluginConfig,
+        service: "ParserService",
+    ) -> None:
+        self.cfg = config
+        self._service = service
+        self._font: bytes | None = None
+        self._logos: dict[str, bytes] = {}
+
+    def load_resources(self) -> None:
+        """Read the template, font and platform logos for card rendering."""
+        load_theme(self.cfg.resource_dir, "card")
+        self._font = self.cfg.font_path.read_bytes()
+        self._logos = {
+            path.stem: path.read_bytes() for path in self.cfg.logo_dir.glob("*.png")
+        }
+
+    async def render_card(self, post: Post) -> RenderedCard | None:
+        """Render a post in reading order and return every page.
+
+        Args:
+            post: Parsed post and its ordered content.
+
+        Returns:
+            Rendered pages and embedded media, or None on rendering failure.
+        """
+        try:
+            if self._font is None:
+                await asyncio.to_thread(self.load_resources)
+            assets = await self._load_assets(post)
+            return await asyncio.to_thread(self._render, post, assets)
+        except Exception:
+            logger.exception(f"Failed to render card for {post.platform.name}")
+            return None
+
+    async def _load_assets(self, post: Post) -> dict[MediaSource, _Asset]:
+        sources: dict[MediaSource, bool] = {}
+        for related_post in (post, *post.iter_referenced_posts()):
+            if related_post.author and related_post.author.avatar:
+                sources.setdefault(related_post.author.avatar, True)
+            if related_post.cover is not None and (
+                not related_post.contents
+                or any(
+                    isinstance(item, VideoContent) and item.cover is None
+                    for item in related_post.contents
+                )
+            ):
+                sources[related_post.cover.source] = False
+            for item in related_post.contents or ():
+                match item:
+                    case GalleryContent(items=items):
+                        for entry in items[: self.GALLERY_PREVIEW_COUNT]:
+                            if source := self._preview_source(entry):
+                                sources[source] = False
+                        continue
+                    case LiveRoomContent():
+                        source = self._preview_source(live_preview(item))
+                    case LinkContent(preview=source) | AudioContent(cover=source):
+                        pass
+                    case StickerContent(source=source):
+                        pass
+                    case _:
+                        source = self._preview_source(item)
+                if source is not None:
+                    sources[source] = False
+            for comment in related_post.comments:
+                for row in (comment, *comment.replies):
+                    media = (
+                        row.avatar,
+                        *(
+                            part.source
+                            for part in iter_content_items(row.contents)
+                            if isinstance(part, (ImageContent, StickerContent))
+                        ),
+                    )
+                    for source in media:
+                        if source is not None:
+                            sources.setdefault(source, True)
+
+        async def load(
+            index: int, source: MediaSource, optional: bool
+        ) -> tuple[MediaSource, _Asset] | None:
+            try:
+                async with aclosing(
+                    self._service.load_media(
+                        sources=(source,), timeout=3 if optional else None
+                    )
+                ) as updates:
+                    path = (await anext(updates)).path
+                if path is not None:
+                    image = await asyncio.to_thread(
+                        read_image, path, (self.DEFAULT_CARD_WIDTH, 920)
+                    )
+                    return source, _Asset(f"media-{index}.png", image)
+            except Exception as error:
+                logger.debug(f"Failed to load card image: {error}")
+            return None
+
+        loaded = await asyncio.gather(
+            *(
+                load(index, source, optional)
+                for index, (source, optional) in enumerate(sources.items())
+            )
+        )
+        return dict(item for item in loaded if item is not None)
+
+    @staticmethod
+    def _preview_source(item: object) -> MediaSource | None:
+        match item:
+            case ImageContent(source=source) | VideoContent(cover=source):
+                return source
+            case LivePhotoContent(preview=ImageContent(source=source)):
+                return source
+        return None
+
+    def _render(
+        self,
+        post: Post,
+        assets: dict[MediaSource, _Asset],
+    ) -> RenderedCard:
+        template, css = load_theme(self.cfg.resource_dir, "card")
+        # Jinja adds the exported macros as attributes at runtime.
+        markup: Any = template.module
+        resources = {asset.key: asset.image.data for asset in assets.values()}
+        images: set[MediaSource] = set()
+        content_ids: set[int] = set()
+        blocks = list(
+            self._post_blocks(
+                replace(post, comments=[]),
+                assets,
+                resources,
+                images,
+                content_ids,
+                markup,
+            )
+        )
+        comments = list(self._comment_blocks(post, assets, markup))
+
+        assert self._font is not None
+        options = {
+            "width": self.DEFAULT_CARD_WIDTH,
+            "fonts": [self._font],
+            "default_font_family": "HYSongYunLangHeiW",
+            "resources": resources,
+            "css": css,
+        }
+        height_limit = self.cfg.send.card_page_height
+        pages: list[list[Markup]] = []
+        comment_pages = 0
+        combined = [self._block_html(block, markup) for block in (*blocks, *comments)]
+        if combined:
+            layout = blitz_py.Template(markup.page(combined), height=1, **options)
+            _, _, _, height = layout.get_box("page")
+            del layout
+            if height <= height_limit:
+                pages.append(combined)
+            elif blocks and comments:
+                pages = self._paginate(blocks, markup, options, height_limit)
+                split_comments = self._paginate(comments, markup, options, height_limit)
+                comment_pages = len(split_comments)
+                pages.extend(split_comments)
+            else:
+                pages = self._paginate(
+                    blocks or comments, markup, options, height_limit
+                )
+
+        paths: list[Path] = []
+        try:
+            for page in pages:
+                data = blitz_py.render_png(markup.page(page), **options)
+                path = self.cfg.temp_dir / f"card_{uuid4().hex}.png"
+                paths.append(path)
+                path.write_bytes(data)
+        except Exception:
+            for path in paths:
+                path.unlink(missing_ok=True)
+            raise
+
+        return RenderedCard(
+            tuple(paths),
+            frozenset(images),
+            frozenset(content_ids),
+            tuple(paths[-comment_pages:]) if comment_pages else (),
+        )
+
+    def _paginate(
+        self,
+        blocks: list[_Block],
+        markup: Any,
+        options: dict[str, Any],
+        height_limit: int,
+    ) -> list[list[Markup]]:
+        pages: list[list[Markup]] = []
+        pending = deque(blocks)
+        page: list[Markup] = []
+        while pending:
+            batch = [self._block_html(block, markup) for block in islice(pending, 16)]
+            layout = blitz_py.Template(
+                markup.page([*page, *batch]), height=height_limit, **options
+            )
+            boxes = layout.boxes()
+            del layout
+            for index, block_html in enumerate(batch, len(page)):
+                _, y, _, height = boxes[f"block-{index}"]
+                # Leave space for spacing and padding below the block.
+                if y + height > height_limit - 80:
+                    break
+                page.append(block_html)
+                pending.popleft()
+            else:
+                continue
+            if page:
+                pages.append(page)
+                page = []
+            elif split := self._split_block(pending.popleft()):
+                pending.extendleft(reversed(split))
+            else:
+                pages.append(batch[:1])
+        if page:
+            pages.append(page)
+        return pages
+
+    def _post_blocks(
+        self,
+        post: Post,
+        assets: dict[MediaSource, _Asset],
+        resources: dict[str, bytes],
+        images: set[MediaSource],
+        content_ids: set[int],
+        markup: Any,
+        *,
+        include_reference: bool = True,
+    ) -> Iterator[_Block]:
+        author = post.author
+        avatar = assets.get(author.avatar) if author and author.avatar else None
+        logo_key = ""
+        if logo := self._logos.get(post.platform.name):
+            logo_key = f"logo-{len(resources)}.png"
+            resources[logo_key] = logo
+        published_at = ""
+        if post.timestamp is not None:
+            try:
+                timestamp = datetime.fromtimestamp(post.timestamp, self.cfg.timezone)
+                published_at = f"{timestamp:%Y-%m-%d %H:%M:%S}"
+            except (OverflowError, OSError, ValueError):
+                pass
+        if author or published_at or logo_key:
+            yield markup.header(
+                author.name if author else None,
+                avatar.key if avatar else "",
+                published_at,
+                logo_key,
+            )
+        if post.title:
+            yield markup.title(post.title)
+
+        contents = [
+            entry
+            for item in post.contents or ()
+            for entry in (
+                item.items
+                if isinstance(item, GalleryContent) and len(item.items) == 1
+                else (item,)
+            )
+        ]
+        body = [item for item in contents if not isinstance(item, PostReferenceContent)]
+        standalone_video = (
+            len(body) == 1
+            and isinstance(body[0], VideoContent)
+            and not body[0].animated
+        )
+        if not body and post.summary:
+            yield TextContent(post.summary)
+        if not body and post.cover and (asset := assets.get(post.cover.source)):
+            images.add(post.cover.source)
+            yield markup.photo(asset.fit((self.DEFAULT_CARD_WIDTH - 50, 750)), True)
+        post_duration = format_duration(post.duration)
+        videos = [
+            item
+            for item in body
+            if isinstance(item, VideoContent) and not item.animated
+        ]
+        duration_video = videos[0] if len(videos) == 1 else None
+        duration_cover = self._preview_source(duration_video)
+        if standalone_video and duration_cover not in assets and post.cover:
+            duration_cover = post.cover.source
+        if post_duration and duration_cover not in assets:
+            yield markup.metadata(f"时长 {post_duration}")
+        inline_end = 0
+        for index, item in enumerate(contents):
+            if index < inline_end:
+                continue
+            following = contents[index + 1] if index + 1 < len(contents) else None
+            if (
+                isinstance(item, StickerContent)
+                and not item.block
+                or isinstance(item, TextContent)
+                and isinstance(following, StickerContent)
+                and not following.block
+            ):
+                parts = []
+                inline_end = index
+                for part in islice(contents, index, None):
+                    if isinstance(part, TextContent):
+                        parts.append(part.text)
+                    elif isinstance(part, StickerContent) and not part.block:
+                        if asset := assets.get(part.source):
+                            parts.append(
+                                markup.image(asset.fit((24, 24)), "inline-sticker")
+                            )
+                        else:
+                            parts.append(part.alt)
+                    else:
+                        break
+                    inline_end += 1
+                    content_ids.add(id(part))
+                if any(parts):
+                    yield markup.copy_parts(parts)
+                continue
+            match item:
+                case PostReferenceContent() if include_reference or item.is_embedded:
+                    yield markup.repost_heading(reference_heading(item))
+                    yield from self._post_blocks(
+                        item.post,
+                        assets,
+                        resources,
+                        images,
+                        content_ids,
+                        markup,
+                        include_reference=include_reference and item.is_embedded,
+                    )
+                case (
+                    MarkdownContent(text=markdown) | TextContent(markdown=markdown)
+                ) if markdown:
+                    content_ids.add(id(item))
+                    for html in render_markdown(markdown):
+                        yield markup.markdown(Markup(html))
+                case TextContent(text=text) if text.strip():
+                    content_ids.add(id(item))
+                    if len(contents) > 1 or text.strip() != post.title.strip():
+                        yield item
+                case AudioContent() | FileContent():
+                    if isinstance(item, AudioContent):
+                        if asset := assets.get(item.cover):
+                            yield markup.photo(asset.fit((440, 360)), True)
+                        details = (item.title, item.description, item.transcript)
+                    else:
+                        details = (item.description,)
+                    if text := "\n\n".join(filter(None, details)):
+                        content_ids.add(id(item))
+                        yield TextContent(text)
+                case LinkContent() | PollContent():
+                    content_ids.add(id(item))
+                    if isinstance(item, LinkContent) and item.preview:
+                        if asset := assets.get(item.preview):
+                            images.add(item.preview)
+                            yield markup.image(
+                                asset.fit((self.DEFAULT_CARD_WIDTH - 52, 720)), "media"
+                            )
+                    text = (
+                        "\n".join(filter(None, (item.title, item.description)))
+                        if isinstance(item, LinkContent)
+                        else item.plain_text
+                    )
+                    if text:
+                        yield TextContent(text)
+                case LiveRoomContent():
+                    content_ids.add(id(item))
+                    yield TextContent(format_live_details(item))
+                    if (preview := live_preview(item)) and (
+                        asset := assets.get(preview.source)
+                    ):
+                        images.add(preview.source)
+                        yield markup.photo(
+                            asset.fit((self.DEFAULT_CARD_WIDTH - 50, 750)), True
+                        )
+                case GalleryContent():
+                    entries = []
+                    for entry in item.items[: self.GALLERY_PREVIEW_COUNT]:
+                        source = self._preview_source(entry)
+                        asset = assets.get(source) if source is not None else None
+                        moving = isinstance(entry, (LivePhotoContent, VideoContent))
+                        if moving and asset is not None and source is not None:
+                            images.add(source)
+                        entries.append((asset.key if asset else "", moving))
+                    if entries:
+                        yield markup.gallery(entries, len(item.items) - len(entries))
+                case StickerContent():
+                    if asset := assets.get(item.source):
+                        content_ids.add(id(item))
+                        yield markup.image(asset.fit((160, 160)), "block-sticker")
+                    elif item.alt.strip():
+                        content_ids.add(id(item))
+                        yield TextContent(item.alt)
+                case ImageContent() | VideoContent() | LivePhotoContent():
+                    video = isinstance(item, (VideoContent, LivePhotoContent))
+                    source = self._preview_source(item)
+                    if standalone_video and source not in assets and post.cover:
+                        source = post.cover.source
+                    if source is not None and (asset := assets.get(source)):
+                        content_width = self.DEFAULT_CARD_WIDTH - 50
+                        max_height = (
+                            min(800, content_width)
+                            if isinstance(item, ImageContent)
+                            else 800
+                        )
+                        photo = asset.fit(
+                            (content_width, max_height),
+                            upscale=standalone_video,
+                        )
+                        if video:
+                            duration = ""
+                            if isinstance(item, VideoContent) and not item.animated:
+                                if isfinite(item.duration):
+                                    duration = format_duration(int(item.duration))
+                                if item is duration_video and not duration:
+                                    duration = post_duration
+                            yield markup.video(photo, duration=duration)
+                            if (
+                                isinstance(item, VideoContent)
+                                and item.title
+                                and item.title != post.title
+                            ):
+                                yield TextContent(item.title)
+                        else:
+                            yield markup.photo(photo, True)
+                        images.add(source)
+                    elif video:
+                        label = item.title if isinstance(item, VideoContent) else ""
+                        yield markup.video(None, label)
+                    if isinstance(item, VideoContent):
+                        if item.description_markdown:
+                            content_ids.add(id(item))
+                            for html in render_markdown(item.description_markdown):
+                                yield markup.markdown(Markup(html))
+                        elif item.description:
+                            content_ids.add(id(item))
+                            yield _VideoSummary(item.description)
+                        if item.ai_summary:
+                            content_ids.add(id(item))
+                            yield _VideoAISummary(item.ai_summary)
+                    if isinstance(item, ImageContent) and item.description.strip():
+                        content_ids.add(id(item))
+                        yield _ImageDescription(item.description)
+                    elif (
+                        isinstance(item, ImageContent)
+                        and source not in assets
+                        and item.alt
+                    ):
+                        content_ids.add(id(item))
+                        yield _ImageDescription(item.alt)
+        labels = interaction_count_labels(post.approximate_counts)
+        counts = (
+            ("like_count", post.like_count),
+            ("favorite_count", post.favorite_count),
+            ("share_count", post.share_count),
+        )
+        if (
+            post.view_count is not None
+            or labels
+            or any(count is not None for _, count in counts)
+        ):
+            views = f"{post.view_count:,}" if post.view_count else None
+            interactions = [
+                (field, None if count == 0 else labels.get(field, count))
+                for field, count in counts
+            ]
+            view_label = "播放量" if standalone_video else "浏览量"
+            yield markup.post_stats(views, interactions, view_label)
+        yield from self._comment_blocks(post, assets, markup)
+
+    def _comment_blocks(
+        self, post: Post, assets: dict[MediaSource, _Asset], markup: Any
+    ) -> Iterator[Markup]:
+        if not post.comments:
+            return
+        total = str(post.comment_count) if post.comment_count is not None else ""
+        yield markup.comment_heading(total)
+        for index, comment in enumerate(post.comments):
+            yield self._comment(comment, assets, markup, separated=index > 0)
+            for reply in comment.replies:
+                yield self._comment(reply, assets, markup, parent=comment)
+
+    def _comment(
+        self,
+        comment: Comment,
+        assets: dict[MediaSource, _Asset],
+        markup: Any,
+        *,
+        parent: Comment | None = None,
+        separated: bool = False,
+    ) -> Markup:
+        avatar = assets.get(comment.avatar) if comment.avatar else None
+        blocks = []
+        for is_gallery, group in groupby(
+            iter_content_items(comment.contents),
+            key=lambda part: isinstance(part, ImageContent),
+        ):
+            if is_gallery:
+                pictures = [
+                    assets[part.source]
+                    for part in group
+                    if isinstance(part, ImageContent) and part.source in assets
+                ]
+                picture_size = (420, 350) if len(pictures) == 1 else (200, 180)
+                if pictures:
+                    blocks.append(
+                        markup.comment_pictures(
+                            [asset.fit(picture_size) for asset in pictures]
+                        )
+                    )
+                continue
+            body = []
+            for part in group:
+                if isinstance(part, TextContent) and part.text:
+                    body.append(part.text)
+                elif isinstance(part, StickerContent):
+                    if asset := assets.get(part.source):
+                        size = (160, 160) if part.block else (24, 24)
+                        style = "block-sticker" if part.block else "inline-sticker"
+                        body.append(markup.image(asset.fit(size), style))
+                    elif part.alt:
+                        body.append(part.alt)
+            if body:
+                blocks.append(markup.comment_body(body))
+        location = re.sub(
+            r"^IP\s*属地\s*[:：]\s*", "", comment.location.strip(), flags=re.I
+        )
+        details = " ".join(
+            filter(
+                None,
+                (
+                    format_friendly_time(comment.timestamp, self.cfg.timezone),
+                    location,
+                    comment.device.strip(),
+                    "置顶" if comment.pinned else "",
+                    "作者赞过" if comment.author_liked else "",
+                    f"{comment.reply_count}条回复" if comment.reply_count else "",
+                ),
+            )
+        )
+        name = comment.author
+        if target := reply_display_name(comment, parent):
+            name += f" 回复 {target}"
+        likes = str(comment.like_count) if comment.like_count is not None else ""
+        return markup.comment(
+            name,
+            avatar.key if avatar else "",
+            blocks,
+            details,
+            likes,
+            parent is not None,
+            separated,
+        )
+
+    @staticmethod
+    def _block_html(block: _Block, markup: Any) -> Markup:
+        match block:
+            case Markup():
+                return block
+            case _ImageDescription():
+                return markup.image_description(block.text)
+            case TextContent():
+                return markup.copy(
+                    block.text,
+                    isinstance(block, _VideoSummary),
+                    isinstance(block, _VideoAISummary),
+                )
+
+    @staticmethod
+    def _split_block(block: _Block) -> tuple[_Block, _Block] | None:
+        if not isinstance(block, TextContent) or len(block.text) < 2:
+            return None
+        text = block.text
+        middle = len(text) // 2
+        newline = text.rfind("\n", middle // 2, middle)
+        cut = newline + 1 if newline >= 0 else middle
+        return replace(block, text=text[:cut]), replace(block, text=text[cut:])

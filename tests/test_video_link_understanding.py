@@ -31,8 +31,8 @@ from video_insight_plugin.core.parse_output import UNDERSTAND_PARSE_PREFIX
 from video_insight_plugin.core.parser_engine.models import (
     MediaSource,
     MediaUpdate,
-    ParseResult,
     Platform,
+    Post,
     VideoContent,
 )
 from video_insight_plugin.core.video_reuse import VideoReuseIndex, video_reuse_keys
@@ -52,11 +52,11 @@ def _source() -> MediaSource:
 
 def _video_result(platform: str = "douyin", *, url: str = DOUYIN_URL):
     source = _source()
-    result = ParseResult(
+    result = Post(
         platform=Platform(platform, "抖音" if platform == "douyin" else "哔哩哔哩"),
         title="测试视频",
         url=url,
-        contents=[VideoContent(source, title="视频", format="mp4")],
+        contents=[VideoContent(source, title="视频")],
     )
     return result, source
 
@@ -109,10 +109,9 @@ class FakeParser:
             raise self.parse_error
         return self.result
 
-    async def load_media(self, result, *, sources=None, timeout=None):
+    async def load_media(self, *, sources=None, timeout=None):
         self.load_calls.append(
             {
-                "result": result,
                 "sources": list(sources or []),
                 "timeout": timeout,
             }

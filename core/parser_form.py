@@ -1,9 +1,9 @@
 """把 KiraAI 配置页面的平台表单转换为解析引擎的平台设置。
 
-平台开关、不走代理的平台名单、平台 Cookie 和 11 个平台的高级项都是普通
-表单控件；这里集中定义字段规格，负责把显示名映射回平台代码、校验取值并
-组装成 `build_platform_nodes()` 接受的映射。配置有误时返回可读的中文
-错误，由插件只禁用 parse_link，不影响视频理解。
+平台开关、不走代理的平台名单、平台 Cookie 和各平台实际可用的高级项都是
+普通表单控件；这里集中定义字段规格，负责把显示名映射回平台代码、校验
+取值并组装成 `build_platform_nodes()` 接受的映射。配置有误时返回可读的
+中文错误，由插件只禁用 parse_link，不影响视频理解。
 """
 
 from __future__ import annotations
@@ -77,7 +77,6 @@ _DOUYIN_VIDEO_QUALITIES = ("auto", "720", "1080")
 _WECHAT_VIDEO_QUALITIES = ("270", "480", "720", "1080")
 _AVC_HEV_CODECS = ("AVC", "HEV")
 _AVC_AV1_HEV_CODECS = ("AVC", "AV1", "HEV")
-_XIAOHEIHE_VIDEO_MODES = ("none", "first", "all")
 _METUBE_VIDEO_QUALITIES = (
     "best",
     "worst",
@@ -115,29 +114,13 @@ PLATFORM_FIELD_SPECS: dict[str, tuple[FieldSpec, ...]] = {
         FieldSpec("video_codec_list", "优先视频编码", "multi", options=_AVC_HEV_CODECS),
     ),
     "xiaoheihe": (
-        FieldSpec("show_body_text", "正文单独返回为文本", "switch"),
         FieldSpec("use_original_image", "取原图", "switch"),
-        FieldSpec("mixed_layout", "图文混合排版", "switch"),
-        FieldSpec(
-            "video_send_mode",
-            "视频保留方式",
-            "choice",
-            options=_XIAOHEIHE_VIDEO_MODES,
-        ),
     ),
-    "zhihu": (FieldSpec("card_text_limit", "正文最大字数", "integer", minimum=0),),
     "wechat_article": (
-        FieldSpec("show_cover", "包含文章封面", "switch"),
         FieldSpec(
             "video_quality", "清晰度上限", "choice", options=_WECHAT_VIDEO_QUALITIES
         ),
     ),
-    "qzone": (FieldSpec("send_blue_links", "附带外链标题和地址", "switch"),),
-    "allcpp": (
-        FieldSpec("show_work_content", "显示图文正文", "switch"),
-        FieldSpec("text_max_length", "图文正文最大字数", "integer", minimum=0),
-    ),
-    "pixiv": (FieldSpec("max_page", "漫画最多解析页数", "integer", minimum=0),),
     "metube": (
         FieldSpec("metube_url", "MeTube 服务地址", "text"),
         FieldSpec(

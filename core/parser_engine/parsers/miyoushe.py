@@ -1,10 +1,14 @@
-"""Parse public Miyoushe posts."""
+"""Search and parse public Miyoushe posts."""
 
 import json
+from asyncio import Lock
 from contextlib import suppress
-from re import Match, fullmatch
+from re import Match, compile, fullmatch
+from time import monotonic
 from typing import ClassVar
 from urllib.parse import parse_qs, urlsplit
+
+from bs4 import BeautifulSoup
 
 from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader
@@ -12,14 +16,23 @@ from ..exception import ContentUnavailableError
 from ..models import (
     Author,
     Comment,
+    Content,
+    GalleryContent,
     ImageContent,
-    ParseResult,
+    MediaSource,
     Platform,
+    Post,
     TextContent,
     VideoContent,
 )
 from ..utils.article import article_contents
-from ..utils.comments import comment_media_url, fetch_comment_json, parse_comment_count
+from ..utils.comments import (
+    catalog_comment_body,
+    comment_media_url,
+    fetch_comment_json,
+    parse_comment_count,
+)
+from ..utils.counts import parse_count
 from ..utils.url import is_trusted_https_url
 from ..utils.webpage import MOBILE_PAGE_HEADERS, read_page_body
 from .base import BaseParser, handle
@@ -30,15 +43,141 @@ class MiyousheParser(BaseParser):
 
     platform: ClassVar[Platform] = Platform("miyoushe", "米游社")
     API_URL = "https://bbs-api.miyoushe.com/post/wapi/getPostFull"
+    SEARCH_API_URL = "https://bbs-api.miyoushe.com/post/wapi/searchPosts"
+    GAME_SLUGS: ClassVar[dict[int, str]] = {
+        1: "bh3",
+        2: "ys",
+        3: "bh2",
+        4: "wd",
+        5: "dby",
+        6: "sr",
+        8: "zzz",
+        9: "hna",
+        10: "planet",
+    }
     LEVEL_API_URL = (
         "https://bbs-api.miyoushe.com/community/ugc_community/web/api/level/full/info"
     )
     MEDIA_DOMAINS = ("miyoushe.com", "mihoyo.com")
+    COMMENT_STICKER_HOSTS = (
+        "bbs-static.miyoushe.com",
+        "img-static.mihoyo.com",
+        "upload-bbs.mihoyo.com",
+        "upload-bbs.miyoushe.com",
+    )
+    COMMENT_STICKER_PATTERN = compile(r"_\([^()\r\n]+\)")
 
     def __init__(self, config: PluginConfig) -> None:
         super().__init__(config)
         self.downloader = AiohttpDownloader(config, proxy=self.proxy)
         self._resources.push_async_callback(self.downloader.close)
+        self.sticker_downloader = AiohttpDownloader(
+            config, proxy=self.proxy, trusted_hosts=self.COMMENT_STICKER_HOSTS
+        )
+        self._resources.push_async_callback(self.sticker_downloader.close)
+        self._comment_sticker_urls: dict[str, str] = {}
+        self._comment_stickers_refresh_at = 0.0
+        self._comment_stickers_lock = Lock()
+
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[Post]:
+        """Search public posts across Miyoushe game sections.
+
+        Args:
+            keyword: Text to search for.
+            page: One-based result page.
+            count: Requested page size, capped at 50.
+
+        Returns:
+            Search results with URLs handled by the post parser.
+
+        Raises:
+            ContentUnavailableError: The search endpoint returned an invalid or
+                unsuccessful response.
+        """
+        keyword = keyword.strip()
+        if not keyword or count <= 0:
+            return []
+
+        # The web endpoint uses the one-based page number as last_id.
+        async with self.session.get(
+            self.SEARCH_API_URL,
+            params={
+                "keyword": keyword,
+                "size": min(count, 50),
+                "last_id": max(page, 1),
+            },
+            headers=MOBILE_PAGE_HEADERS | {"Referer": "https://www.miyoushe.com/"},
+            allow_redirects=False,
+        ) as response:
+            if response.status != 200:
+                raise ContentUnavailableError("米游社搜索暂不可用")
+            try:
+                payload = json.loads(await read_page_body(response))
+            except (ValueError, RecursionError) as exc:
+                raise ContentUnavailableError("米游社搜索数据无效") from exc
+
+        match payload:
+            case {"retcode": 0, "data": {"posts": list(rows)}}:
+                pass
+            case _:
+                raise ContentUnavailableError("米游社搜索暂不可用")
+
+        results: dict[str, Post] = {}
+        for row in rows:
+            match row:
+                case {
+                    "post": {
+                        "post_id": post_id,
+                        "game_id": int(game_id),
+                        "subject": str(title),
+                    } as post
+                }:
+                    slug = self.GAME_SLUGS.get(game_id)
+                case _:
+                    continue
+
+            post_id = str(post_id)
+            if not slug or not fullmatch(r"[1-9][0-9]{0,19}", post_id):
+                continue
+            if post_id in results or not (title := title.strip()):
+                continue
+
+            thumbnail = ""
+            images = post.get("images")
+            for image in (
+                post.get("cover"),
+                *(images if isinstance(images, list) else ()),
+            ):
+                if isinstance(image, str) and is_trusted_https_url(
+                    image, self.MEDIA_DOMAINS
+                ):
+                    thumbnail = image
+                    break
+
+            author = ""
+            if isinstance(user := row.get("user"), dict):
+                if isinstance(nickname := user.get("nickname"), str):
+                    author = nickname.strip()
+
+            url = f"https://www.miyoushe.com/{slug}/article/{post_id}"
+            results[post_id] = Post(
+                platform=self.platform,
+                contents=None,
+                source_id=post_id,
+                title=title,
+                url=url,
+                author=Author(author) if author else None,
+                cover=ImageContent(
+                    self.downloader.download(
+                        thumbnail, default_suffix=".jpg", headers={"Referer": url}
+                    )
+                )
+                if thumbnail
+                else None,
+            )
+        return list(results.values())
 
     @handle(
         "miyoushe.com/",
@@ -47,7 +186,7 @@ class MiyousheParser(BaseParser):
         r"article/(?P<id>[1-9][0-9]{0,19})/?"
         r"(?=$|[\s?#<>\])，。！？])",
     )
-    async def _parse_post(self, searched: Match[str]) -> ParseResult:
+    async def _parse_post(self, searched: Match[str]) -> Post:
         """Fetch the public post and build deferred image and video sources.
 
         Args:
@@ -83,23 +222,29 @@ class MiyousheParser(BaseParser):
                 raise ContentUnavailableError("米游社帖子不存在或暂不可访问")
 
         body = post.get("content") or ""
+        is_gallery = False
         # Gallery posts use a JSON description, while articles use HTML.
         if body.lstrip().startswith("{"):
             with suppress(ValueError, RecursionError):
                 if isinstance(parsed_body := json.loads(body), dict):
+                    is_gallery = True
                     body = parsed_body.get("describe") or ""
-        contents: list = (
-            article_contents(body, url, self.MEDIA_DOMAINS, self.downloader)
-            if body.lstrip().startswith("<")
-            else [TextContent(body.strip())]
-            if body.strip()
-            else []
-        )
-        seen = {item.url for item in contents if isinstance(item, ImageContent)}
+        contents: list[Content]
+        if body.lstrip().startswith("<"):
+            article = BeautifulSoup(body, "html.parser")
+            for overlay in article.select(".ql-image > .ql-image-mask"):
+                overlay.decompose()
+            contents = article_contents(
+                article, url, self.MEDIA_DOMAINS, self.downloader, markdown=True
+            )
+        else:
+            contents = [TextContent(body.strip())] if body.strip() else []
+        seen = {item.source.url for item in contents if isinstance(item, ImageContent)}
         images = post.get("images") or [post.get("cover") or ""]
+        pictures: list[ImageContent] = []
         for image in images:
             if image not in seen and is_trusted_https_url(image, self.MEDIA_DOMAINS):
-                contents.append(
+                pictures.append(
                     ImageContent(
                         self.downloader.download(
                             image, default_suffix=".jpg", headers=headers
@@ -107,6 +252,10 @@ class MiyousheParser(BaseParser):
                     )
                 )
                 seen.add(image)
+        if is_gallery and pictures:
+            contents.append(GalleryContent(tuple(pictures)))
+        else:
+            contents.extend(pictures)
 
         title = post.get("subject") or ""
         for video in detail.get("vod_list") or []:
@@ -136,7 +285,6 @@ class MiyousheParser(BaseParser):
                     else None,
                     title=title,
                     duration=(video.get("duration") or 0) / 1000,
-                    format="mp4",
                 )
             )
 
@@ -154,12 +302,10 @@ class MiyousheParser(BaseParser):
             )
         comments = []
         stat = detail.get("stat")
-        total = (
-            parse_comment_count(stat.get("reply_num"))
-            if isinstance(stat, dict)
-            else None
-        )
-        limit = self.cfg.rules.max_comments or 0
+        if not isinstance(stat, dict):
+            stat = {}
+        total = parse_comment_count(stat.get("reply_num"))
+        limit = self.cfg.collection.max_comments
         if limit > 0:
             response = await fetch_comment_json(
                 self.session,
@@ -173,31 +319,39 @@ class MiyousheParser(BaseParser):
                         reported := parse_comment_count(data.get("total_reply_num"))
                     ) is not None:
                         total = reported
+                    sticker_sources: dict[str, MediaSource] = {}
                     comments = [
                         comment
-                        for row in rows[:limit]
+                        for row in rows
                         if (
-                            comment := self._read_comment(
-                                row, headers, include_replies=True
+                            comment := await self._read_comment(
+                                row, headers, sticker_sources, include_replies=True
                             )
                         )
                         is not None
                     ]
-        return self.result(
+        return Post(
+            platform=self.platform,
+            source_id=post_id,
             title=title,
-            text="\n".join(
-                item.text for item in contents if isinstance(item, TextContent)
-            ),
             url=url,
             author=author,
             timestamp=post.get("created_at") or None,
             contents=contents,
             comments=comments,
             comment_count=total,
+            like_count=parse_count(stat.get("like_num")),
+            favorite_count=parse_count(stat.get("bookmark_num")),
+            share_count=parse_count(stat.get("forward_num")),
         )
 
-    def _read_comment(
-        self, row: object, headers: dict[str, str], *, include_replies: bool = False
+    async def _read_comment(
+        self,
+        row: object,
+        headers: dict[str, str],
+        sticker_sources: dict[str, MediaSource],
+        *,
+        include_replies: bool = False,
     ) -> Comment | None:
         match row:
             case {"reply": dict(reply), "user": dict(user), "stat": dict(stat)}:
@@ -224,8 +378,27 @@ class MiyousheParser(BaseParser):
         text = "".join(parts).strip()
         if not text and not pictures:
             return None
+        body = ()
+        if tokens := set(self.COMMENT_STICKER_PATTERN.findall(text)):
+            body = catalog_comment_body(
+                text,
+                tokens,
+                await self._get_comment_sticker_urls(headers),
+                self.sticker_downloader,
+                sticker_sources,
+            )
         avatar = comment_media_url(user.get("avatar_url"), self.MEDIA_DOMAINS)
         replies = row.get("sub_replies")
+        parsed_replies = (
+            [
+                result
+                for child in replies
+                if (result := await self._read_comment(child, headers, sticker_sources))
+                is not None
+            ]
+            if include_replies and isinstance(replies, list)
+            else []
+        )
         return Comment(
             author=str(user.get("nickname") or ""),
             avatar=self.downloader.download(
@@ -233,27 +406,56 @@ class MiyousheParser(BaseParser):
             )
             if avatar
             else None,
-            text=text,
-            pictures=tuple(pictures),
+            contents=(
+                *(body or ((TextContent(text),) if text else ())),
+                *(ImageContent(source) for source in pictures),
+            ),
             timestamp=parse_comment_count(reply.get("created_at")),
             like_count=parse_comment_count(stat.get("like_num")),
             reply_count=parse_comment_count(stat.get("sub_num")),
             location=str(user.get("ip_region") or ""),
-            replies=tuple(
-                result
-                for child in replies[:5]
-                if (result := self._read_comment(child, headers)) is not None
-            )
-            if include_replies and isinstance(replies, list)
-            else (),
+            replies=tuple(parsed_replies),
         )
+
+    async def _get_comment_sticker_urls(
+        self, headers: dict[str, str]
+    ) -> dict[str, str]:
+        async with self._comment_stickers_lock:
+            if monotonic() < self._comment_stickers_refresh_at:
+                return self._comment_sticker_urls
+
+            payload = await fetch_comment_json(
+                self.session,
+                "https://bbs-api.miyoushe.com/misc/api/emoticon_set",
+                headers=headers,
+            )
+            urls: dict[str, str] = {}
+            match payload:
+                case {"retcode": 0, "data": {"list": list(groups)}}:
+                    for group in groups:
+                        if not isinstance(group, dict) or not isinstance(
+                            items := group.get("list"), list
+                        ):
+                            continue
+                        for item in items:
+                            match item:
+                                case {"name": str(name), "icon": str(icon)} if (
+                                    url := comment_media_url(
+                                        icon, self.COMMENT_STICKER_HOSTS
+                                    )
+                                ):
+                                    urls.setdefault(f"_({name})", url)
+            if urls:
+                self._comment_sticker_urls = urls
+            self._comment_stickers_refresh_at = monotonic() + (3600 if urls else 60)
+            return self._comment_sticker_urls
 
     @handle(
         "act.miyoushe.com/ys/ugc_community/mx",
         r"(?<![\w.@/-])https?://act\.miyoushe\.com/ys/ugc_community/mx"
         r"(?=[/?#])[^\s<>\"')\]，。！？]+",
     )
-    async def _parse_level(self, searched: Match[str]) -> ParseResult:
+    async def _parse_level(self, searched: Match[str]) -> Post:
         link = urlsplit(searched[0])
         params = parse_qs(link.query) | parse_qs(link.fragment.partition("?")[2])
         level_id = params.get("id", [""])[0]
@@ -354,17 +556,17 @@ class MiyousheParser(BaseParser):
                         else None,
                     )
                 )
-        result = self.result(
+        descriptions = dict.fromkeys(
+            value
+            for key in ("level_intro", "desc")
+            if isinstance((value := level.get(key)), str) and value.strip()
+        )
+        if descriptions:
+            contents.insert(0, TextContent("\n".join(descriptions)))
+        return Post(
+            platform=self.platform,
             title=level.get("level_name") or "",
-            text="\n".join(
-                dict.fromkeys(
-                    value
-                    for key in ("level_intro", "desc")
-                    if isinstance(value := level.get(key), str) and value.strip()
-                )
-            ),
             url=url,
             author=author,
             contents=contents,
         )
-        return self._with_chat_text(result)

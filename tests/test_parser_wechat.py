@@ -10,10 +10,14 @@ import pytest
 from _parser_support import make_engine_config
 from video_insight_plugin.core.parser_engine.exception import (
     ContentUnavailableError,
+    DurationLimitException,
     ParseException,
+    SizeLimitException,
 )
 from video_insight_plugin.core.parser_engine.models import (
+    GalleryContent,
     ImageContent,
+    MarkdownContent,
     TextContent,
     VideoContent,
 )
@@ -22,6 +26,7 @@ from video_insight_plugin.core.parser_engine.parsers.wechat_article import (
     WeChatArticleParser,
 )
 
+_MP4_PREFIX = b"\x00\x00\x00\x18ftypmp42"
 WECHAT_ARTICLE_URL = "https://mp.weixin.qq.com/s/fixture_article"
 SHIPINHAO_URL = (
     "https://channels.weixin.qq.com/finder-preview/pages/feed"
@@ -69,43 +74,74 @@ def test_wechat_article_keeps_media_order_and_default_video_limit(tmp_path):
                 WECHAT_VIDEO_PAGE_INFOS,
             )
         )
+        video_path = tmp_path / "video.mp4"
+        video_path.write_bytes(_MP4_PREFIX)
+        parser.video_downloader.download = AsyncMock(return_value=video_path)
         try:
             result = await parser.parse(*parser.search_url(WECHAT_ARTICLE_URL))
+
+            assert result.title == "Article"
+            assert result.author is not None and result.author.name == "Publisher"
+            assert [type(item) for item in result.contents] == [
+                MarkdownContent,
+                ImageContent,
+                VideoContent,
+                MarkdownContent,
+            ]
+            assert [
+                item.text
+                for item in result.contents
+                if isinstance(item, MarkdownContent)
+            ] == ["Before", "After"]
+            (image,) = [
+                item for item in result.contents if isinstance(item, ImageContent)
+            ]
+            assert image.source.url == "https://mmbiz.qpic.cn/cover"
+            (video,) = [
+                item for item in result.contents if isinstance(item, VideoContent)
+            ]
+            assert video.source.url == "https://mpvideo.qpic.cn/606.mp4?a=1&b=2"
+            assert video.dimensions == (1080, 606)
+            assert video.duration == 10
+            assert await video.source.get_path() == video_path
+            assert video.source.format == "mp4"
+            assert video.source.size_bytes == len(_MP4_PREFIX)
+            parser.video_downloader.download.assert_awaited_once()
+            assert parser.video_downloader.download.await_args.args == (
+                "https://mpvideo.qpic.cn/606.mp4?a=1&b=2",
+            )
         finally:
             await parser.close_session()
-
-        assert result.title == "Article"
-        assert result.author is not None and result.author.name == "Publisher"
-        assert [type(item) for item in result.contents] == [
-            TextContent,
-            ImageContent,
-            VideoContent,
-            TextContent,
-        ]
-        assert "Before" in result.text and "After" in result.text
-        (image,) = result.img_contents
-        assert image.url == "https://mmbiz.qpic.cn/cover"
-        (video,) = result.video_contents
-        assert video.url == "https://mpvideo.qpic.cn/606.mp4?a=1&b=2"
-        assert video.dimensions == (1080, 606)
-        assert video.duration == 10
-        assert video.format == "mp4"
 
     asyncio.run(scenario())
 
 
 @pytest.mark.parametrize(
-    ("quality", "max_size", "max_duration", "expected_dimensions"),
+    (
+        "quality",
+        "max_size",
+        "max_duration",
+        "preview_dimensions",
+        "download_height",
+        "error",
+    ),
     [
-        ("270", 10_000, 900.0, None),
-        ("480", 10_000, 900.0, (854, 480)),
-        ("1080", 10_000, 900.0, (1920, 1080)),
-        ("1080", 5_000, 900.0, (1080, 606)),
-        ("720", 10_000, 5.0, None),
+        ("270", 10_000, 900.0, (1920, 1080), None, ContentUnavailableError),
+        ("480", 10_000, 900.0, (854, 480), 480, None),
+        ("1080", 10_000, 900.0, (1920, 1080), 1080, None),
+        ("1080", 5_000, 900.0, (1920, 1080), 606, None),
+        ("1080", 1_000, 900.0, (1920, 1080), None, SizeLimitException),
+        ("720", 10_000, 5.0, (1080, 606), None, DurationLimitException),
     ],
 )
 def test_wechat_article_video_quality_size_and_duration_limits(
-    tmp_path, quality, max_size, max_duration, expected_dimensions
+    tmp_path,
+    quality,
+    max_size,
+    max_duration,
+    preview_dimensions,
+    download_height,
+    error,
 ):
     async def scenario():
         parser = WeChatArticleParser(
@@ -122,26 +158,52 @@ def test_wechat_article_video_quality_size_and_duration_limits(
                 WECHAT_VIDEO_PAGE_INFOS,
             )
         )
+        video_path = tmp_path / "video.mp4"
+        video_path.write_bytes(_MP4_PREFIX)
+        parser.video_downloader.download = AsyncMock(return_value=video_path)
         try:
             result = await parser.parse(*parser.search_url(WECHAT_ARTICLE_URL))
+
+            assert [type(item) for item in result.contents] == [
+                MarkdownContent,
+                VideoContent,
+                MarkdownContent,
+            ]
+            assert [
+                item.text
+                for item in result.contents
+                if isinstance(item, MarkdownContent)
+            ] == ["Before", "After"]
+            (video,) = [
+                item for item in result.contents if isinstance(item, VideoContent)
+            ]
+            assert video.dimensions == preview_dimensions
+            assert video.source.url == (
+                f"https://mpvideo.qpic.cn/{preview_dimensions[1]}.mp4?a=1&b=2"
+            )
+            assert video.duration == 10
+            parser.video_downloader.download.assert_not_awaited()
+            if error is not None:
+                with pytest.raises(error):
+                    await video.source.get_path()
+                parser.video_downloader.download.assert_not_awaited()
+                return
+
+            assert await video.source.get_path() == video_path
+            assert video.source.format == "mp4"
+            download = parser.video_downloader.download
+            download.assert_awaited_once()
+            assert download.await_args.args == (
+                f"https://mpvideo.qpic.cn/{download_height}.mp4?a=1&b=2",
+            )
+            assert download.await_args.kwargs["default_suffix"] == ".mp4"
+            assert download.await_args.kwargs["backup_urls"] == tuple(
+                f"https://mpvideo.qpic.cn/{height}.mp4?a=1&b=2"
+                for height in (606, 480)
+                if height < download_height
+            )
         finally:
             await parser.close_session()
-
-        if expected_dimensions is None:
-            assert not result.video_contents
-            assert "Before" in result.text and "After" in result.text
-            return
-
-        (video,) = result.video_contents
-        assert video.dimensions == expected_dimensions
-        assert video.url == (
-            f"https://mpvideo.qpic.cn/{expected_dimensions[1]}.mp4?a=1&b=2"
-        )
-        assert [type(item) for item in result.contents] == [
-            TextContent,
-            VideoContent,
-            TextContent,
-        ]
 
     asyncio.run(scenario())
 
@@ -180,8 +242,14 @@ window.picture_page_info_list = window.cgiDataNew.picture_page_info_list;
         assert result.title == "Gallery"
         assert result.author is not None and result.author.name == "Publisher"
         assert result.timestamp == 1700000000
-        assert result.text == "Gallery caption"
-        assert [image.url for image in result.img_contents] == [
+        assert [
+            item.text for item in result.contents if isinstance(item, TextContent)
+        ] == ["Gallery caption"]
+        assert [
+            image.source.url
+            for image in result.contents
+            if isinstance(image, ImageContent)
+        ] == [
             "https://mmbiz.qpic.cn/first?x=1&y=2",
             "https://mmbiz.qpic.cn/second",
         ]
@@ -215,7 +283,7 @@ window.cgiDataNew = {
         )
         try:
             with pytest.raises(
-                ContentUnavailableError, match="微信公众号图片帖没有可访问的图片"
+                ContentUnavailableError, match="公众号图片帖没有可访问的图片"
             ):
                 await parser.parse(*parser.search_url(WECHAT_ARTICLE_URL))
         finally:
@@ -250,10 +318,19 @@ def test_shipinhao_picture_post_returns_description_and_images(tmp_path):
 
         assert result.url == SHIPINHAO_URL
         assert result.title == ""
-        assert result.text == "Picture post\nSecond line"
+        assert [type(item) for item in result.contents] == [
+            TextContent,
+            GalleryContent,
+        ]
+        assert result.contents[0].text == "Picture post\nSecond line"
         assert result.author is not None and result.author.name == "Alice"
-        assert [image.url for image in result.img_contents] == pictures
-        assert not result.video_contents
+        (gallery,) = [
+            item for item in result.contents if isinstance(item, GalleryContent)
+        ]
+        assert [image.source.url for image in gallery.items] == pictures
+        assert not any(
+            isinstance(item, VideoContent) for item in result.contents
+        )
 
     asyncio.run(scenario())
 

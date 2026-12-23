@@ -7,7 +7,7 @@ import asyncio
 import pytest
 
 from video_insight_plugin.core.parser_engine.config import (
-    ParseRules,
+    CollectionConfig,
     PluginConfig,
     build_parser_config,
 )
@@ -141,7 +141,7 @@ def _prepare_parser(tmp_path, html5_payload: dict, merge_error: BaseException):
         data_dir=tmp_path / "data",
         parser=build_parser_config(),
         temp_dir=tmp_path / "tmp",
-        rules=ParseRules(max_comments=0),
+        collection=CollectionConfig(max_comments=0),
         max_duration=2700.0,
     )
     parser = BilibiliParser(config)
@@ -265,7 +265,7 @@ def test_bilibili_parser_builds_real_dash_and_html5_download_plans(tmp_path):
             data_dir=tmp_path / "data",
             parser=build_parser_config(),
             temp_dir=tmp_path / "tmp",
-            rules=ParseRules(max_comments=0),
+            collection=CollectionConfig(max_comments=0),
             max_duration=2700.0,
         )
         parser = BilibiliParser(config)

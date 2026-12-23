@@ -13,24 +13,21 @@ from video_insight_plugin.core.parser_engine.config import (
     build_platform_nodes,
 )
 from video_insight_plugin.core.parser_engine.exception import UnsupportedLinkError
-from video_insight_plugin.core.parser_engine.models import (
-    MediaSource,
-    ParseResult,
-    Platform,
-)
+from video_insight_plugin.core.parser_engine.models import MediaSource
 from video_insight_plugin.core.parser_engine.parsers.base import BaseParser
 from video_insight_plugin.core.parser_engine.platform_defaults import PLATFORM_DEFAULTS
 from video_insight_plugin.core.parser_engine.service import ParserService
 
 
 def test_platform_defaults_keep_optional_integrations_disabled():
-    assert len(PLATFORM_DEFAULTS) == 36
+    assert len(PLATFORM_DEFAULTS) == 38
     disabled = {
         name
         for name, defaults in PLATFORM_DEFAULTS.items()
         if not defaults.get("enable", True)
     }
-    assert disabled == {"qzone", "metube"}
+    # 上游 v2.4.2 新增的酷安和老福特默认关闭，QQ空间与 Metube 也保持关闭。
+    assert disabled == {"coolapk", "lofter", "qzone", "metube"}
     assert PLATFORM_DEFAULTS["bilibili"]["video_codec_list"] == ["AVC", "AV1", "HEV"]
     assert PLATFORM_DEFAULTS["bilibili"]["video_quality"] == "_720P"
     assert PLATFORM_DEFAULTS["bilibili"]["block_pcdn"] is False
@@ -78,7 +75,7 @@ def test_build_platform_nodes_applies_overrides_and_proxy_defaults():
     )
     by_name = {node["__template_key"]: node for node in nodes}
 
-    assert len(nodes) == 36
+    assert len(nodes) == 38
     assert by_name["bilibili"]["enable"] is False
     assert by_name["bilibili"]["use_proxy"] is False
     assert by_name["douyin"]["video_quality"] == "1080p"
@@ -138,9 +135,9 @@ def test_parser_service_registers_all_enabled_platforms_and_routes(tmp_path):
             registered_names = {cls.platform.name for cls in classes}
 
             assert registered_names == set(PLATFORM_DEFAULTS)
-            assert len(classes) == 36
+            assert len(classes) == 38
             assert len(expected) == 34
-            assert {"qzone", "metube"}.isdisjoint(expected)
+            assert {"coolapk", "lofter", "qzone", "metube"}.isdisjoint(expected)
             assert service._init_errors == {}
             assert service.platforms() == sorted(expected)
             assert set(service._classes) == expected
@@ -164,12 +161,13 @@ def test_parser_service_registers_all_enabled_platforms_and_routes(tmp_path):
 
     asyncio.run(scenario())
 
-# 每个平台的一条代表性链接；默认关闭的 qzone/metube 只在启用后参与分派测试。
+# 每个平台的一条代表性链接；默认关闭的 coolapk/lofter/qzone/metube 只在启用后参与分派测试。
 DISPATCH_SAMPLES = {
     "acfun": "https://www.acfun.cn/v/ac39477926",
     "allcpp": "https://www.allcpp.cn/d/1749197.do",
     "bilibili": "https://www.bilibili.com/video/BV1uukYzeEHo",
     "cnblogs": "https://www.cnblogs.com/skywang12345/p/3311268.html",
+    "coolapk": "https://www.coolapk.com/feed/71586575",
     "csdn": "https://blog.csdn.net/blogdevteam/article/details/126135357",
     "douban": "https://movie.douban.com/subject/1292052/",
     "douyin": "https://www.douyin.com/video/7521023890996514083",
@@ -181,6 +179,7 @@ DISPATCH_SAMPLES = {
     "instagram": "https://www.instagram.com/p/BtOvDOfhvRr/?img_index=2",
     "kuaishou": "https://v.kuaishou.com/2yAnzeZ",
     "linuxdo": "https://linux.do/t/topic/3281768",
+    "lofter": "https://luchenchena.lofter.com/post/1faf7c47_34cbb4c8e",
     "metube": "https://youtu.be/EKkzbbLYPuI",
     "miyoushe": "https://www.miyoushe.com/ys/article/80158562",
     "nga": "https://nga.178.com/read.php?tid=45263995&page=2",
@@ -241,6 +240,14 @@ def test_disabled_platform_name_reports_disabled_platform(tmp_path):
                 await service.disabled_platform_name(DISPATCH_SAMPLES["qzone"])
                 == "QQ空间"
             )
+            assert (
+                await service.disabled_platform_name(DISPATCH_SAMPLES["coolapk"])
+                == "酷安"
+            )
+            assert (
+                await service.disabled_platform_name(DISPATCH_SAMPLES["lofter"])
+                == "老福特"
+            )
             assert await service.disabled_platform_name("没有链接") == ""
         finally:
             await service.terminate()
@@ -251,7 +258,12 @@ def test_disabled_platform_name_reports_disabled_platform(tmp_path):
 def test_metube_takes_over_youtube_links_only_when_enabled(tmp_path):
     async def scenario():
         parser_config = build_parser_config(
-            {"qzone": {"enable": True}, "metube": {"enable": True}}
+            {
+                "coolapk": {"enable": True},
+                "lofter": {"enable": True},
+                "qzone": {"enable": True},
+                "metube": {"enable": True},
+            }
         )
         service = ParserService(
             PluginConfig(data_dir=tmp_path / "parser", parser=parser_config)
@@ -265,9 +277,10 @@ def test_metube_takes_over_youtube_links_only_when_enabled(tmp_path):
                 assert found is not None, source
                 assert found[2] == "metube", (source, found[2])
 
-            qzone = service._match_text(DISPATCH_SAMPLES["qzone"])
-            assert qzone is not None
-            assert qzone[2] == "qzone"
+            for source in ("coolapk", "lofter", "qzone"):
+                found = service._match_text(DISPATCH_SAMPLES[source])
+                assert found is not None, source
+                assert found[2] == source, (source, found[2])
         finally:
             await service.terminate()
 
@@ -283,11 +296,9 @@ def test_load_media_accepts_float_timeout(tmp_path):
         )
         media_path = tmp_path / "media.bin"
         media_path.write_bytes(b"x")
-        result = ParseResult(platform=Platform("test", "测试平台"))
         updates = []
         try:
             async for update in service.load_media(
-                result,
                 sources=[MediaSource.from_path(media_path)],
                 timeout=5.0,
             ):

@@ -176,13 +176,18 @@ def test_host_loads_parser_page_assets_and_requires_auth(host):
     for relative in (
         "style.css",
         "app.js",
+        "api.js",
+        "platforms.js",
         "bridge-shim.js",
         "ui.js",
-        "platform-management.js",
+        "icons.js",
         "samples.js",
         "i18n/zh-CN.json",
         "i18n/en-US.json",
         "logos/bilibili.png",
+        "logos/shipinhao.png",
+        "logos/wechat_article.png",
+        "logos/qzone.png",
     ):
         asset = client.get(f"{page_url}{relative}", headers=AUTH)
         assert asset.status_code == 200, relative
@@ -191,6 +196,9 @@ def test_host_loads_parser_page_assets_and_requires_auth(host):
     shim = client.get(f"{page_url}bridge-shim.js", headers=AUTH).text
     assert "AstrBotPluginView" in shim
     assert "/api/plugin/" in shim
+    api_js = client.get(f"{page_url}api.js", headers=AUTH).text
+    assert "candidate_id" in api_js
+    assert "search/thumbnail" in api_js
 
 
 def test_host_platform_catalog_toggles_cookies_and_persistence(host):
@@ -385,17 +393,24 @@ def test_host_search_and_server_thumbnail_preview(host, monkeypatch):
 
     search_calls = []
 
+    async def unused_thumbnail_loader() -> Path:
+        raise AssertionError("测试不应下载远程封面")
+
+    cover_source = models.MediaSource.from_url(
+        "https://i0.hdslb.com/test.jpg", unused_thumbnail_loader
+    )
+
     async def fake_search(platform, keyword, *, page=1, count=10):
         search_calls.append((platform, keyword, page, count))
         return [
-            models.SearchResult(
-                platform="bilibili",
-                item_id="BV1test",
-                title="测试视频",
+            models.Post(
+                platform=models.Platform("bilibili", "B站"),
+                source_id="BV1test",
                 url="https://www.bilibili.com/video/BV1test",
-                subtitle="测试作者",
-                thumbnail="https://i0.hdslb.com/test.jpg",
-                thumbnail_via_server=True,
+                title="测试视频",
+                summary="测试简介",
+                author=models.Author(name="测试作者"),
+                cover=models.ImageContent(source=cover_source),
             )
         ]
 
@@ -407,33 +422,41 @@ def test_host_search_and_server_thumbnail_preview(host, monkeypatch):
     )
     assert response.status_code == 200, response.text
     items = response.json()
-    assert search_calls == [("bilibili", "测试", 1, 12)]
+    assert search_calls == [("bilibili", "测试", 1, 18)]
     assert items[0]["title"] == "测试视频"
-    assert items[0]["thumbnail"] == ""
-    thumbnail_id = items[0]["thumbnail_id"]
-    assert thumbnail_id
+    assert items[0]["summary"] == "测试简介"
+    assert items[0]["author"]["name"] == "测试作者"
+    assert items[0]["author"]["avatar"] is None
+    assert items[0]["cover"] == {
+        "url": "https://i0.hdslb.com/test.jpg",
+        "filename": None,
+    }
+    assert "thumbnail" not in items[0]
+    candidate_id = items[0]["candidate_id"]
+    assert candidate_id
 
     thumbnail_path = config.temp_dir / "search-host-thumb.png"
     thumbnail_path.write_bytes(PNG_BYTES)
     thumbnail_calls = []
 
-    async def fake_load_search_thumbnail(result, *, timeout=None):
-        thumbnail_calls.append((result.title, timeout))
-        return models.MediaUpdate(
-            source=models.MediaSource.from_path(thumbnail_path),
+    async def fake_load_media(*, sources, timeout=None):
+        selected = list(sources)
+        thumbnail_calls.append((selected[0].url, timeout))
+        yield models.MediaUpdate(
+            source=selected[0],
             path=thumbnail_path,
             size_bytes=len(PNG_BYTES),
         )
 
-    monkeypatch.setattr(parser, "load_search_thumbnail", fake_load_search_thumbnail)
+    monkeypatch.setattr(parser, "load_media", fake_load_media)
     thumbnail = client.get(
         _api("search/thumbnail"),
-        params={"id": thumbnail_id},
+        params={"id": candidate_id},
         headers=AUTH,
     )
     assert thumbnail.status_code == 200, thumbnail.text
     payload = thumbnail.json()
-    assert thumbnail_calls == [("测试视频", 5)]
+    assert thumbnail_calls == [("https://i0.hdslb.com/test.jpg", 5)]
     assert payload["status"] == "ready"
     assert payload["preview_status"] == "ready"
     assert payload["url"].startswith(f"/api/plugin/{PLUGIN_ID}/files/")
@@ -480,11 +503,11 @@ def test_host_parse_job_result_preview_and_download(host, monkeypatch):
 
     image_path = config.temp_dir / "parser-host-image.png"
     image_path.write_bytes(PNG_BYTES)
-    result = models.ParseResult(
+    result = models.Post(
         platform=models.Platform("bilibili", "B站"),
+        source_id="BV1test",
         author=models.Author(name="测试作者"),
         title="离线解析结果",
-        text="离线解析正文",
         url="https://www.bilibili.com/video/BV1test",
         contents=[
             models.TextContent("页面里的正文"),

@@ -28,8 +28,8 @@ from video_insight_plugin.core import ttl_cleanup as ttl_cleanup_module
 from video_insight_plugin.core.parser_engine.models import (
     MediaSource,
     MediaUpdate,
-    ParseResult,
     Platform,
+    Post,
     VideoContent,
 )
 from video_insight_plugin.core.ttl_cleanup import (
@@ -102,10 +102,10 @@ async def _never_load():
     raise AssertionError("测试不应触发媒体的懒加载")
 
 
-def _video_result() -> tuple[ParseResult, MediaSource]:
+def _video_result() -> tuple[Post, MediaSource]:
     source = MediaSource(_never_load, url="https://media.example/v.mp4")
-    video = VideoContent(source, title="测试视频", format="mp4")
-    result = ParseResult(
+    video = VideoContent(source, title="测试视频")
+    result = Post(
         platform=Platform("douyin", "抖音"),
         title="测试标题",
         url="https://v.douyin.com/abc123/",
@@ -132,7 +132,7 @@ class _GatedParser:
         self.parse_calls.append({"text": text, "platform_name": platform_name})
         return self.result
 
-    async def load_media(self, result, *, sources=None, timeout=None):
+    async def load_media(self, *, sources=None, timeout=None):
         self.started.set()
         await self.release.wait()
         yield self.update

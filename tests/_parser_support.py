@@ -11,6 +11,7 @@ from typing import Any
 from aiohttp import ClientResponseError
 
 from video_insight_plugin.core.parser_engine.config import (
+    CollectionConfig,
     PluginConfig,
     build_parser_config,
 )
@@ -155,8 +156,8 @@ def make_engine_config(
     config = PluginConfig(
         data_dir=tmp_path / "parser-engine",
         parser=build_parser_config(platform_settings or {}),
+        collection=CollectionConfig(max_comments=max_comments),
     )
-    config.rules.max_comments = max_comments
     if max_size is not None:
         config.max_size = max_size
     if max_duration is not None:

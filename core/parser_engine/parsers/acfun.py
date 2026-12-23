@@ -1,16 +1,37 @@
 import json
 import re
+from asyncio import Lock
 from datetime import datetime, timedelta
+from time import monotonic
 from typing import ClassVar
 
 from aiohttp import ClientError
+from bs4 import BeautifulSoup
 
 from ..config import PluginConfig
 from ..constants import COMMON_HEADER
 from ..downloaders import AiohttpDownloader, YtDlpDownloader
 from ..exception import ParseException
-from ..models import Author, Content, ImageContent, SearchResult, VideoContent
+from ..models import (
+    Author,
+    Comment,
+    Content,
+    GalleryContent,
+    ImageContent,
+    MediaSource,
+    Post,
+    TextContent,
+    VideoContent,
+)
+from ..utils.comments import (
+    catalog_comment_body,
+    comment_media_url,
+    fetch_comment_json,
+    parse_comment_count,
+)
 from ..utils.cookie import CookieJar
+from ..utils.counts import parse_count
+from ..utils.time import parse_duration
 from .base import BaseParser, Platform, handle
 
 
@@ -19,6 +40,14 @@ class AcfunParser(BaseParser):
 
     platform: ClassVar[Platform] = Platform(name="acfun", display_name="A站")
     BASE_URL: ClassVar[str] = "https://www.acfun.cn"
+    COMMENT_MEDIA_HOSTS: ClassVar[tuple[str, ...]] = (
+        "imgs.aixifan.com",
+        "tx-free-imgs.acfun.cn",
+        "tx-free-imgs2.acfun.cn",
+        "ali-imgs.acfun.cn",
+        "tx2.a.kwimgs.com",
+    )
+    COMMENT_STICKER_PATTERN = re.compile(r"\[emot=acfun,[0-9]+/\]")
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
@@ -33,16 +62,23 @@ class AcfunParser(BaseParser):
         )
         self.ytdlp = YtDlpDownloader(config, headers=self.headers, proxy=self.proxy)
         self._resources.push_async_callback(self.downloader.close)
+        self.comment_downloader = AiohttpDownloader(
+            config, proxy=self.proxy, trusted_hosts=self.COMMENT_MEDIA_HOSTS
+        )
+        self._resources.push_async_callback(self.comment_downloader.close)
+        self._comment_sticker_urls: dict[str, str] = {}
+        self._comment_stickers_refresh_at = 0.0
+        self._comment_stickers_lock = Lock()
 
     async def search(
         self, keyword: str, *, page: int = 1, count: int = 10
-    ) -> list[SearchResult]:
+    ) -> list[Post]:
         """Search AcFun videos and normalize the returned items.
 
         Args:
             keyword: Text to search for.
             page: One-based result page.
-            count: Maximum number of results to return.
+            count: Requested batch size. AcFun returns its default page size.
 
         Returns:
             Search results that can be parsed by their video URLs.
@@ -50,6 +86,8 @@ class AcfunParser(BaseParser):
         Raises:
             ParseException: The search API returned an unsuccessful response.
         """
+        if count < 1:
+            return []
         async with self.session.get(
             "https://www.acfun.cn/rest/pc-direct/search/video",
             params={"keyword": keyword, "pCursor": max(1, page)},
@@ -73,46 +111,33 @@ class AcfunParser(BaseParser):
             if not content_id:
                 continue
 
-            title = str(row.get("title") or row.get("emTitle") or "").strip()
-            author = str(row.get("userName") or "").strip()
-            duration = str(row.get("playDuration") or "").strip()
-            play_count = row.get("viewCount")
-            try:
-                play_count = int(play_count or 0)
-            except (TypeError, ValueError):
-                play_count = 0
-            subtitle = " · ".join(
-                value
-                for value in (
-                    author,
-                    duration,
-                    str(row.get("viewCountInfo") or "").strip(),
+            title = str(row.get("title") or "").strip()
+            if not title:
+                title = (
+                    BeautifulSoup(str(row.get("emTitle") or ""), "html.parser")
+                    .get_text()
+                    .strip()
                 )
-                if value
-            )
+            author = str(row.get("userName") or "").strip()
+            cover = str(row.get("coverUrl") or "").strip()
             results.append(
-                SearchResult(
-                    platform="acfun",
-                    item_id=content_id,
+                Post(
+                    platform=self.platform,
+                    contents=None,
+                    source_id=content_id,
                     title=title,
                     url=f"{self.BASE_URL}/v/ac{content_id}",
-                    subtitle=subtitle,
-                    thumbnail=str(row.get("coverUrl") or "").strip(),
-                    author=author,
-                    duration=duration,
-                    play_count=play_count,
+                    cover=ImageContent(
+                        self.downloader.download(cover, default_suffix=".jpg")
+                    )
+                    if cover
+                    else None,
+                    author=Author(author) if author else None,
+                    duration=parse_duration(row.get("playDuration")),
+                    view_count=parse_comment_count(row.get("viewCount")),
                 )
             )
-            if len(results) >= count:
-                break
         return results
-
-    def search_thumbnail(self, result: SearchResult) -> ImageContent | None:
-        if not result.thumbnail:
-            return None
-        return ImageContent(
-            self.downloader.download(result.thumbnail, default_suffix=".jpg")
-        )
 
     @handle(
         "acfun.cn/communityCircle/moment",
@@ -182,17 +207,145 @@ class AcfunParser(BaseParser):
                 if (avatar_url := user.get("headUrl"))
                 else None,
             )
-        contents: list[Content] = [
+        images = tuple(
             ImageContent(self.downloader.download(url, default_suffix=".jpg"))
             for url in dict.fromkeys(image_urls)
-        ]
-        return self.result(
+        )
+        contents: list[Content] = []
+        if body:
+            contents.append(TextContent(body))
+        if len(images) > 1:
+            contents.append(GalleryContent(images))
+        else:
+            contents.extend(images)
+        comments, comment_count = await self._fetch_comments(moment_id, source_type=4)
+        return Post(
+            platform=self.platform,
             url=f"https://m.acfun.cn/communityCircle/moment/{moment_id}",
-            text=body,
             author=author,
             timestamp=self._parse_timestamp(str(moment.get("createTime") or "")),
             contents=contents,
+            comments=comments,
+            comment_count=comment_count,
         )
+
+    async def _fetch_comments(
+        self, source_id: str, *, source_type: int
+    ) -> tuple[list[Comment], int | None]:
+        if self.cfg.collection.max_comments <= 0:
+            return [], None
+
+        payload = await fetch_comment_json(
+            self.session,
+            f"{self.BASE_URL}/rest/pc-direct/comment/list",
+            params={"sourceId": source_id, "sourceType": source_type, "page": 1},
+            headers=COMMON_HEADER,
+        )
+        if payload.get("result") != 0:
+            return [], None
+
+        comments = []
+        sticker_sources: dict[str, MediaSource] = {}
+        rows = payload.get("rootComments")
+        if isinstance(rows, list):
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                text = row.get("content")
+                if not isinstance(text, str) or not (text := text.strip()):
+                    continue
+                body = ()
+                if tokens := set(self.COMMENT_STICKER_PATTERN.findall(text)):
+                    body = catalog_comment_body(
+                        text,
+                        tokens,
+                        await self._get_comment_sticker_urls(),
+                        self.comment_downloader,
+                        sticker_sources,
+                    )
+                timestamp = parse_comment_count(row.get("timestamp"))
+                if timestamp is not None and timestamp >= 10**12:
+                    timestamp //= 1000
+                # AcFun uses headUrl for the profile picture and avatarImage for its frame.
+                avatar_candidates = []
+                if isinstance(head_urls := row.get("headUrl"), list):
+                    avatar_candidates.extend(
+                        entry.get("url")
+                        for entry in head_urls
+                        if isinstance(entry, dict)
+                    )
+                if isinstance(avatar_info := row.get("userHeadImgInfo"), dict):
+                    avatar_candidates.append(avatar_info.get("thumbnailImageCdnUrl"))
+                avatar_urls = list(
+                    dict.fromkeys(
+                        url
+                        for candidate in avatar_candidates
+                        if (
+                            url := comment_media_url(
+                                candidate, self.COMMENT_MEDIA_HOSTS
+                            )
+                        )
+                    )
+                )
+                device = row.get("deviceModel")
+                comments.append(
+                    Comment(
+                        author=str(row.get("userName") or "AcFun 用户"),
+                        contents=body or (TextContent(text),),
+                        timestamp=timestamp,
+                        like_count=parse_comment_count(row.get("likeCount")),
+                        avatar=self.comment_downloader.download(
+                            avatar_urls[0],
+                            default_suffix=".jpg",
+                            backup_urls=tuple(avatar_urls[1:]),
+                        )
+                        if avatar_urls
+                        else None,
+                        reply_count=parse_comment_count(row.get("subCommentCount")),
+                        pinned=row.get("isSticky") is True,
+                        device=device.strip() if isinstance(device, str) else "",
+                    )
+                )
+        return comments, parse_comment_count(payload.get("commentCount"))
+
+    async def _get_comment_sticker_urls(self) -> dict[str, str]:
+        async with self._comment_stickers_lock:
+            if monotonic() < self._comment_stickers_refresh_at:
+                return self._comment_sticker_urls
+
+            payload = await fetch_comment_json(
+                self.session,
+                f"{self.BASE_URL}/rest/pc-direct/emotion/getUserEmotion",
+                "POST",
+                headers=COMMON_HEADER,
+            )
+            urls = {}
+            packages = payload.get("emotionPackageList")
+            if payload.get("result") == 0 and isinstance(packages, list):
+                for package in packages:
+                    if not isinstance(package, dict) or not isinstance(
+                        emotions := package.get("emotions"), list
+                    ):
+                        continue
+                    for emotion in emotions:
+                        match emotion:
+                            case {
+                                "id": int() | str() as emotion_id,
+                                "bigImageInfo": {
+                                    "thumbnailImage": {
+                                        "cdnUrls": [{"url": str(raw_url)}, *_]
+                                    }
+                                },
+                            }:
+                                url = comment_media_url(
+                                    raw_url.removeprefix("http:"),
+                                    self.COMMENT_MEDIA_HOSTS,
+                                )
+                                if url:
+                                    urls[f"[emot=acfun,{emotion_id}/]"] = url
+            self._comment_sticker_urls = urls
+            self._comment_stickers_refresh_at = monotonic() + (3600 if urls else 60)
+            return urls
 
     def _parse_timestamp(self, value: str) -> int | None:
         """Convert AcFun timestamps and relative dates using the configured timezone.
@@ -238,6 +391,8 @@ class AcfunParser(BaseParser):
             avatar_url,
             cover_url,
             dimensions,
+            like_count,
+            view_count,
         ) = await self.parse_video_info(url)
         author = (
             Author(
@@ -259,21 +414,38 @@ class AcfunParser(BaseParser):
             if cover_url
             else None,
             title=title,
+            description=description,
             dimensions=dimensions,
         )
 
-        return self.result(
+        comments, comment_count = await self._fetch_comments(str(acid), source_type=3)
+        return Post(
+            platform=self.platform,
             url=url,
             title=title,
-            text=description,
             author=author,
             timestamp=self._parse_timestamp(upload_time),
             contents=[video],
+            comments=comments,
+            comment_count=comment_count,
+            like_count=like_count,
+            view_count=view_count,
         )
 
     async def parse_video_info(
         self, url: str
-    ) -> tuple[str, str, str, str, str, str, str, tuple[int, int] | None]:
+    ) -> tuple[
+        str,
+        str,
+        str,
+        str,
+        str,
+        str,
+        str,
+        tuple[int, int] | None,
+        int | None,
+        int | None,
+    ]:
         """Read the video metadata from the AcFun page.
 
         Args:
@@ -281,7 +453,7 @@ class AcfunParser(BaseParser):
 
         Returns:
             Playlist URL, title, description, author, upload date, avatar, cover,
-            and dimensions of the selected representation.
+            dimensions of the selected representation, like count, and view count.
         """
 
         # 拼接查询参数
@@ -329,4 +501,6 @@ class AcfunParser(BaseParser):
             user.get("headUrl") or "",
             video_info.get("coverUrl") or "",
             dimensions,
+            parse_count(video_info.get("likeCountShow")),
+            parse_count(video_info.get("viewCount")),
         )

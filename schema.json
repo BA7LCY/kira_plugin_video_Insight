@@ -69,7 +69,7 @@
     "type": "section",
     "name": "链接解析",
     "collapsed": true,
-    "hint": "这里控制 parse_link 支持哪些平台、是否走代理、是否用通用 yt-dlp 兜底解析未匹配的网页、最多抓多少条评论、重复调用去重、下载时长上限、QQ 视频发送等待时间，以及下载文件和解析缓存保留多久。平台 Cookie 在“平台 Cookie”分组，各平台专属选项在后面的平台分组里。只影响 parse_link，不影响视频理解；手工改配置写错时 parse_link 会提示具体原因并暂停使用。",
+    "hint": "这里控制 parse_link 支持哪些平台、是否走代理、是否用通用 yt-dlp 兜底解析未匹配的网页、最多抓多少条一级评论、是否补取楼中楼、解析页面搜索请求数量、重复调用去重、下载时长上限、QQ 视频发送等待时间，以及下载文件和解析缓存保留多久。平台 Cookie 在“平台 Cookie”分组，各平台专属选项在后面的平台分组里。只影响解析相关功能，不影响视频理解；手工改配置写错时 parse_link 会提示具体原因并暂停使用。",
     "fields": {
       "disabled_platforms": {
         "type": "multi_select",
@@ -82,41 +82,45 @@
           "小黑盒",
           "微博",
           "知乎",
-          "贴吧",
-          "微信公众号",
           "QQ空间",
           "微信视频号",
+          "微信公众号",
           "腾讯频道",
-          "番茄小说",
-          "GitHub",
-          "Steam",
-          "Linux DO",
-          "TapTap",
-          "V2EX",
-          "虎扑",
-          "博客园",
-          "今日头条",
-          "米游社",
           "微视",
+          "贴吧",
+          "番茄小说",
+          "今日头条",
           "豆瓣",
-          "CSDN",
-          "Gitee",
-          "GitLab",
           "A站",
           "CPP",
           "Pixiv",
           "NGA",
+          "TapTap",
+          "酷安",
+          "米游社",
+          "虎扑",
+          "CSDN",
+          "博客园",
+          "老福特",
+          "Linux DO",
+          "GitHub",
+          "Gitee",
+          "GitLab",
           "TikTok",
           "Instagram",
           "X",
           "油管",
-          "油管(Metube)"
+          "油管(Metube)",
+          "V2EX",
+          "Steam"
         ],
         "default": [
           "QQ空间",
+          "酷安",
+          "老福特",
           "油管(Metube)"
         ],
-        "hint": "默认选中 QQ空间 和 油管(Metube)（这两个平台上游默认关闭），其余 34 个平台默认开启。在这里点选要停用的平台，没选中的就是启用；例如想停用抖音，就点选“抖音”。只影响 parse_link，不影响视频理解。手工改配置文件写成不存在的平台名时，parse_link 会提示“关闭的平台”里有无法识别的平台并暂停，视频理解仍可用。"
+        "hint": "默认选中 QQ空间、酷安、老福特 和 油管(Metube)（这四个平台默认不启用；其中油管(Metube) 会接管油管链接并且需要额外的 MeTube 服务，所以保持关闭），其余 34 个平台默认开启。在这里点选要停用的平台，没选中的就是启用；例如想停用抖音，就点选“抖音”。只影响解析相关功能，不影响视频理解。手工改配置文件写成不存在的平台名时，parse_link 会提示“关闭的平台”里有无法识别的平台并暂停，视频理解仍可用。"
       },
       "no_proxy_platforms": {
         "type": "multi_select",
@@ -129,35 +133,37 @@
           "小黑盒",
           "微博",
           "知乎",
-          "贴吧",
-          "微信公众号",
           "QQ空间",
           "微信视频号",
+          "微信公众号",
           "腾讯频道",
-          "番茄小说",
-          "GitHub",
-          "Steam",
-          "Linux DO",
-          "TapTap",
-          "V2EX",
-          "虎扑",
-          "博客园",
-          "今日头条",
-          "米游社",
           "微视",
+          "贴吧",
+          "番茄小说",
+          "今日头条",
           "豆瓣",
-          "CSDN",
-          "Gitee",
-          "GitLab",
           "A站",
           "CPP",
           "Pixiv",
           "NGA",
+          "TapTap",
+          "酷安",
+          "米游社",
+          "虎扑",
+          "CSDN",
+          "博客园",
+          "老福特",
+          "Linux DO",
+          "GitHub",
+          "Gitee",
+          "GitLab",
           "TikTok",
           "Instagram",
           "X",
           "油管",
-          "油管(Metube)"
+          "油管(Metube)",
+          "V2EX",
+          "Steam"
         ],
         "default": [],
         "hint": "默认不选任何平台。只有上面的“解析器代理”填了地址时这里才有作用：选中的平台直连，其余平台都走代理；例如只让 B站直连，就点选“B站”。代理留空时这个名单不生效。手工改配置填了不存在的平台名时，parse_link 会提示“不走代理的平台”里有无法识别的平台并暂停，视频理解仍可用。"
@@ -181,8 +187,22 @@
         "name": "解析最多抓取评论数",
         "default": 3,
         "minimum": 0,
+        "maximum": 10,
+        "hint": "parse_link 解析时每个平台最多抓取多少条一级评论，默认 3，可填 0-10；填 0 表示不单独请求评论，仍保留正文内嵌的评论和平台返回的评论总数；填得越大越慢，也可能更容易触发平台限制。只影响解析相关功能。"
+      },
+      "fetch_comment_replies": {
+        "type": "switch",
+        "name": "补取楼中楼",
+        "default": false,
+        "hint": "默认关闭。开启后，支持的平台会再请求一级评论的楼中楼（回复）；关闭时仍保留正文或评论响应自带的楼中楼。开启会增加请求次数，可能更容易触发平台限制；填 true 或打开开关为开启，填 false 或关闭为关闭，填错按关闭处理。只影响解析相关功能。"
+      },
+      "search_count": {
+        "type": "integer",
+        "name": "解析页面搜索请求数量",
+        "default": 18,
+        "minimum": 1,
         "maximum": 20,
-        "hint": "parse_link 解析时每个平台最多抓取多少条热评，默认 3，可填 0-20；填 0 表示不抓评论，填得越大越慢，也可能更容易触发平台限制。只影响 parse_link。"
+        "hint": "在解析页面搜索时每个平台最多请求多少条候选，默认 18，可填 1-20；支持指定条数的平台按这个数量请求，最多展示这么多条候选。search_media 工具的候选数量仍由“链接搜索”里的“搜索候选数量”控制。填小于 1 按 1、大于 20 按 20、填非数字按默认 18 处理。只影响解析页面搜索。"
       },
       "qq_video_send_timeout_sec": {
         "type": "integer",
@@ -228,102 +248,126 @@
         "default": "",
         "hint": "默认留空，匿名也能解析；需要高画质或部分受限内容时，粘贴浏览器登录 bilibili.com 后请求头里的 Cookie，例如 SESSDATA=...; bili_jct=...。只影响 B站 的 parse_link；Cookie 过期或被风控时该平台会提示登录或验证失败，其他平台和视频理解不受影响。"
       },
+
       "douyin": {
         "type": "sensitive",
         "name": "抖音 Cookie",
         "default": "",
         "hint": "默认留空。解析抖音受限内容需要登录时，粘贴浏览器访问 douyin.com 后请求头里的 Cookie，例如 ttwid=...; odin_tt=...。填错或过期会让抖音解析返回登录、验证或空结果，其他平台和视频理解不受影响。"
       },
+
       "kuaishou": {
         "type": "sensitive",
         "name": "快手 Cookie",
         "default": "",
         "hint": "默认留空。需要登录才能解析的快手内容，粘贴浏览器访问 kuaishou.com 后请求头里的 Cookie，例如 did=...; clientid=...。填错或过期会让快手解析失败并提示原因，其他平台和视频理解不受影响。"
       },
+
       "xiaohongshu": {
         "type": "sensitive",
         "name": "小红书 Cookie",
         "default": "",
         "hint": "默认留空。公开笔记多数可免登录解析，但部分链接带水印；粘贴浏览器访问 xiaohongshu.com 后请求头里的 Cookie，例如 a1=...; web_session=...，可减少水印并解析更多内容。填错或过期会让小红书解析失败或带回水印，其他平台和视频理解不受影响。"
       },
+
       "xiaoheihe": {
         "type": "sensitive",
         "name": "小黑盒 Cookie",
         "default": "",
         "hint": "默认留空，游客能解析公开帖；需要更多内容时填包含 pkey 和 heybox_id 的 Cookie，例如 pkey=...; heybox_id=...。填错或过期会让小黑盒解析失败并提示原因，其他平台和视频理解不受影响。"
       },
+
       "weibo": {
         "type": "sensitive",
         "name": "微博 Cookie",
         "default": "",
         "hint": "默认留空。需要登录才能查看的微博，粘贴浏览器访问 weibo.com 后请求头里的 Cookie，例如 SUB=...; SUBP=...。填错或过期会让微博解析失败并提示原因，其他平台和视频理解不受影响。"
       },
+
       "zhihu": {
         "type": "sensitive",
         "name": "知乎 Cookie",
         "default": "",
         "hint": "默认留空，公开内容通常可直接解析；部分内容需要登录，粘贴浏览器访问 zhihu.com 后请求头里的 Cookie，例如 z_c0=...; d_c0=...。填错或过期会让知乎解析失败或只能返回公开部分，其他平台和视频理解不受影响。"
       },
-      "tieba": {
-        "type": "sensitive",
-        "name": "贴吧 Cookie",
-        "default": "",
-        "hint": "默认留空。需要登录才能查看的贴吧内容，粘贴浏览器访问 tieba.baidu.com 后请求头里的 Cookie，例如 BDUSS=...; STOKEN=...。填错或过期会让贴吧解析失败并提示原因，其他平台和视频理解不受影响。"
-      },
+
       "qzone": {
         "type": "sensitive",
         "name": "QQ空间 Cookie",
         "default": "",
         "hint": "默认留空；QQ空间 默认在“关闭的平台”里，开启后通常要手动填 Cookie：粘贴浏览器访问 qzone.qq.com 后请求头里的 Cookie，一般要包含 uin 或 p_uin 以及 p_skey，例如 uin=o123456; p_skey=...。本插件不会自动从 QQ 获取 Cookie；缺少这些字段或 Cookie 过期时，QQ空间 会解析失败并提示原因，其他平台和视频理解不受影响。"
       },
+
       "shipinhao": {
         "type": "sensitive",
         "name": "微信视频号 Cookie",
         "default": "",
         "hint": "解析视频号必填。用浏览器登录 yuanbao.tencent.com 后，把请求头里的整段 Cookie 粘贴到这里，例如 key=value; key2=value2。留空、填错或 Cookie 失效时视频号无法解析并提示原因，其他平台和视频理解不受影响。"
       },
-      "linuxdo": {
+
+      "tieba": {
         "type": "sensitive",
-        "name": "Linux DO Cookie",
+        "name": "贴吧 Cookie",
         "default": "",
-        "hint": "默认留空。需要登录才能查看的 Linux DO 帖子，粘贴浏览器访问 linux.do 后请求头里的 Cookie，例如 _t=...; _forum_session=...。填错或过期会让 Linux DO 解析失败并提示原因，其他平台和视频理解不受影响。"
+        "hint": "默认留空。需要登录才能查看的贴吧内容，粘贴浏览器访问 tieba.baidu.com 后请求头里的 Cookie，例如 BDUSS=...; STOKEN=...。填错或过期会让贴吧解析失败并提示原因，其他平台和视频理解不受影响。"
       },
+
+      "fanqie": {
+        "type": "sensitive",
+        "name": "番茄小说 Cookie",
+        "default": "",
+        "hint": "默认留空，公开内容一般可免登录解析；需要登录才能看的内容，粘贴浏览器访问 fanqie.com 后请求头里的 Cookie。填错或过期会让番茄小说解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+
       "acfun": {
         "type": "sensitive",
         "name": "A站 Cookie",
         "default": "",
         "hint": "默认留空。需要登录的 AcFun 内容，粘贴浏览器访问 acfun.cn 后请求头里的 Cookie，例如 acPasstoken=...; auth_key=...。填错或过期会让 A站 解析失败并提示原因，其他平台和视频理解不受影响。"
       },
+
       "allcpp": {
         "type": "sensitive",
         "name": "CPP Cookie",
         "default": "",
         "hint": "默认留空，游客能看部分内容；登录后可解析展品图集试阅，粘贴浏览器访问 allcpp.cn 后请求头里的 Cookie，例如 PHPSESSID=...。填错或过期会让 CPP 解析失败并提示原因，其他平台和视频理解不受影响。"
       },
+
       "pixiv": {
         "type": "sensitive",
         "name": "Pixiv Cookie",
         "default": "",
         "hint": "默认留空，公开作品可免登录解析（仅支持非限制性作品）；需要登录时粘贴访问 pixiv.net 后请求头里的 Cookie，例如 PHPSESSID=...。填错或过期会让 Pixiv 解析失败并提示原因，其他平台和视频理解不受影响。"
       },
+
       "nga": {
         "type": "sensitive",
         "name": "NGA Cookie",
         "default": "",
         "hint": "默认留空。需要登录的 NGA 帖子，粘贴浏览器访问 nga.178.com 或 bbs.nga.cn 后请求头里的 Cookie，例如 ngacn0comUser=...; ngacn0comInfo=...。填错或过期会让 NGA 解析失败并提示原因，其他平台和视频理解不受影响。"
       },
+
+      "linuxdo": {
+        "type": "sensitive",
+        "name": "Linux DO Cookie",
+        "default": "",
+        "hint": "默认留空。需要登录才能查看的 Linux DO 帖子，粘贴浏览器访问 linux.do 后请求头里的 Cookie，例如 _t=...; _forum_session=...。填错或过期会让 Linux DO 解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+
       "tiktok": {
         "type": "sensitive",
         "name": "TikTok Cookie",
         "default": "",
         "hint": "默认留空。需要登录的 TikTok 内容，可以粘贴浏览器请求头里的 Cookie（例如 sessionid=...），也可以粘贴 Netscape 格式的 Cookie 文件内容（以 # Netscape HTTP Cookie File 开头）。填错或过期会让 TikTok 解析失败并提示原因，其他平台和视频理解不受影响。"
       },
+
       "instagram": {
         "type": "sensitive",
         "name": "Instagram Cookie",
         "default": "",
         "hint": "默认留空。需要登录的 Instagram 内容，可以粘贴浏览器请求头里的 Cookie（例如 sessionid=...），也可以粘贴 Netscape 格式的 Cookie 文件内容（以 # Netscape HTTP Cookie File 开头）。填错或过期会让 Instagram 解析失败并提示原因，其他平台和视频理解不受影响。"
       },
+
       "youtube": {
         "type": "sensitive",
         "name": "油管 Cookie",
@@ -426,49 +470,11 @@
     "collapsed": true,
     "hint": "以下选项只影响 parse_link 解析小黑盒，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
     "fields": {
-      "show_body_text": {
-        "type": "switch",
-        "name": "正文单独返回为文本",
-        "default": true,
-        "hint": "默认开启（true）。开启后把正文作为单独的文本内容返回；关闭（false）则只按原有图文结构返回。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响小黑盒。"
-      },
       "use_original_image": {
         "type": "switch",
         "name": "取原图",
         "default": true,
         "hint": "默认开启（true）。开启后返回原图地址；关闭（false）后返回压缩图。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响小黑盒。"
-      },
-      "mixed_layout": {
-        "type": "switch",
-        "name": "图文混合排版",
-        "default": true,
-        "hint": "默认开启（true）。开启后文字和图片按原顺序混合返回；关闭（false）则把文字和图片分开返回。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响小黑盒。"
-      },
-      "video_send_mode": {
-        "type": "string",
-        "name": "视频保留方式",
-        "default": "first",
-        "options": [
-          "none",
-          "first",
-          "all"
-        ],
-        "hint": "默认 first（只保留第一个视频）。可选 none（不保留视频）、first（保留第一个）、all（保留全部）；例如想拿到所有视频就选 all。填了列表外的值，parse_link 会提示只能是 none、first 或 all；只影响小黑盒。"
-      }
-    }
-  },
-  "parser_platform_zhihu": {
-    "type": "section",
-    "name": "知乎高级选项",
-    "collapsed": true,
-    "hint": "以下选项只影响 parse_link 解析知乎，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
-    "fields": {
-      "card_text_limit": {
-        "type": "integer",
-        "name": "正文最大字数",
-        "default": 2000,
-        "minimum": 0,
-        "hint": "默认 2000。知乎回答/文章转成文本时最多保留多少字，填 0 表示不限制；可填不小于 0 的整数，例如 500。填了负数或非整数，parse_link 会提示并暂停；只影响知乎。"
       }
     }
   },
@@ -478,12 +484,6 @@
     "collapsed": true,
     "hint": "以下选项只影响 parse_link 解析微信公众号，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
     "fields": {
-      "show_cover": {
-        "type": "switch",
-        "name": "包含文章封面",
-        "default": true,
-        "hint": "默认开启（true）。开启后解析结果包含文章封面；关闭（false）则不取封面。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响微信公众号。"
-      },
       "video_quality": {
         "type": "string",
         "name": "清晰度上限",
@@ -495,56 +495,6 @@
           "1080"
         ],
         "hint": "默认 720（最高 720p）。公众号文章里的原生视频只选画面短边不超过这个上限、文件大小和时长也不超限的版本，再从中挑最清晰的一档；没有符合的版本时不返回该视频。可选 270、480、720、1080，例如想优先省流量可填 270；填了列表以外的值，parse_link 会提示只能是 270、480、720 或 1080。只影响微信公众号。"
-      }
-    }
-  },
-  "parser_platform_qzone": {
-    "type": "section",
-    "name": "QQ空间高级选项",
-    "collapsed": true,
-    "hint": "以下选项只影响 parse_link 解析QQ空间，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
-    "fields": {
-      "send_blue_links": {
-        "type": "switch",
-        "name": "附带外链标题和地址",
-        "default": false,
-        "hint": "默认关闭（false）。开启（true）后，会访问正文里的外链并在解析结果的 extra.blue_links 中附上标题和地址；关闭则不额外访问外链。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响 QQ空间。"
-      }
-    }
-  },
-  "parser_platform_allcpp": {
-    "type": "section",
-    "name": "CPP高级选项",
-    "collapsed": true,
-    "hint": "以下选项只影响 parse_link 解析CPP，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
-    "fields": {
-      "show_work_content": {
-        "type": "switch",
-        "name": "显示图文正文",
-        "default": false,
-        "hint": "默认关闭（false）。开启（true）后返回图文正文内容。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响 CPP。"
-      },
-      "text_max_length": {
-        "type": "integer",
-        "name": "图文正文最大字数",
-        "default": 100,
-        "minimum": 0,
-        "hint": "默认 100。图文正文最多保留多少字，填 0 或不填时上游按 100 处理；可填不小于 0 的整数，例如 300。填了负数或非整数，parse_link 会提示并暂停；只影响 CPP。"
-      }
-    }
-  },
-  "parser_platform_pixiv": {
-    "type": "section",
-    "name": "Pixiv高级选项",
-    "collapsed": true,
-    "hint": "以下选项只影响 parse_link 解析Pixiv，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
-    "fields": {
-      "max_page": {
-        "type": "integer",
-        "name": "漫画最多解析页数",
-        "default": 0,
-        "minimum": 0,
-        "hint": "默认 0（不限制页数）。多图或漫画作品最多取多少页，例如填 10 只取前 10 页；可填不小于 0 的整数。超过上限时只返回封面和提示，不下载其余页；填了负数或非整数，parse_link 会提示并暂停；只影响 Pixiv。"
       }
     }
   },
@@ -642,7 +592,7 @@
     "type": "section",
     "name": "链接搜索",
     "collapsed": true,
-    "hint": "这里控制 search_media 的候选数量、候选图排版和一次搜索（含抓封面、拼图、发送候选图）最多用多少秒。只影响 search_media，不改解析、下载或视频理解；搜索只使用已启用且支持搜索的平台，需要登录的平台仍沿用“平台 Cookie”里手工填写的 Cookie。手工改配置填错时，数值会按下面写明的默认值或边界处理。",
+    "hint": "这里控制 search_media 的候选数量和一次搜索（含抓封面、拼图、发送候选图）最多用多少秒。只影响 search_media，不改解析、下载或视频理解；搜索只使用已启用且支持搜索的平台，需要登录的平台仍沿用“平台 Cookie”里手工填写的 Cookie。手工改配置填错时，数值会按下面写明的默认值或边界处理。",
     "fields": {
       "result_limit": {
         "type": "integer",
@@ -651,14 +601,6 @@
         "minimum": 1,
         "maximum": 18,
         "hint": "search_media 每次最多返回多少条候选，文字候选和编号候选图使用同一批编号，默认 9，可填 1-18 的整数，例如 9 或 12。填 0 或负数按 1、填得比 18 大按 18、填的不是数字按默认 9 处理。值越大，返回给模型的文字越多、候选图也越高；填小不会关闭搜索。"
-      },
-      "cards_per_row": {
-        "type": "integer",
-        "name": "候选图每行卡片数",
-        "default": 3,
-        "minimum": 1,
-        "maximum": 5,
-        "hint": "编号候选图每行放几张卡片，默认 3（例如 9 条排成 3 行 3 列），可填 1-5 的整数，例如 3 或 4。填小于 1 按 1、大于 5 按 5、填的不是数字按默认 3 处理。只改变候选图排版，不改变候选数量；每行越多图越宽，仍然受本次搜索总预算限制。"
       },
       "budget_sec": {
         "type": "float",

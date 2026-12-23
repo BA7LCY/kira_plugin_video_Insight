@@ -1,11 +1,11 @@
 {
   "plugin_id": "video-insight",
   "display_name": "视界解读",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "repo": "https://github.com/BA7LCY/kira_plugin_video_Insight",
   "icon": "icon.png",
   "author": "BA7LCY",
-  "description": "由 AI 主动调用的音视频理解与多平台链接解析插件：后台理解视频或音频并回传结果，解析 30+ 平台链接并默认返回文字和媒体直链，可选下载主要媒体，或异步把指定媒体发送到当前聊天。",
+  "description": "由 AI 主动调用的音视频理解与多平台链接解析插件：后台理解视频或音频并回传结果，解析 38 个平台链接并默认返回文字和媒体直链，可选下载主要媒体，或异步把指定媒体发送到当前聊天。",
   "core_version": ">=3.5.0",
   "tags": [
     "视频理解",
@@ -18,11 +18,11 @@
   "locales": {
     "zh": {
       "display_name": "视界解读",
-      "description": "由 AI 主动调用的音视频理解与多平台链接解析插件：后台理解视频或音频并回传结果，解析 30+ 平台链接并默认返回文字和媒体直链，可选下载主要媒体，或异步把指定媒体发送到当前聊天。"
+      "description": "由 AI 主动调用的音视频理解与多平台链接解析插件：后台理解视频或音频并回传结果，解析 38 个平台链接并默认返回文字和媒体直链，可选下载主要媒体，或异步把指定媒体发送到当前聊天。"
     },
     "en": {
       "display_name": "Video Insight",
-      "description": "AI-invoked video and audio understanding with background delivery, plus a multi-platform link parser for 30+ sites with optional media downloads and background media sending to the current chat."
+      "description": "AI-invoked video and audio understanding with background delivery, plus a multi-platform link parser for 38 sites with optional media downloads and background media sending to the current chat."
     }
   }
 }

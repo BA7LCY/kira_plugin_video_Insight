@@ -33,8 +33,8 @@ from video_insight_plugin.core.parser_engine.models import (
     AudioContent,
     MediaSource,
     MediaUpdate,
-    ParseResult,
     Platform,
+    Post,
     VideoContent,
 )
 from video_insight_plugin.core.settings import load_settings
@@ -82,8 +82,8 @@ def _facts(ctx) -> dict:
 
 def _audio_result(platform: str = "douyin"):
     source = MediaSource(_never_load, url="https://media.example/audio.mp3")
-    content = AudioContent(source, title="测试音频", artists="测试作者", format="mp3")
-    result = ParseResult(
+    content = AudioContent(source, title="测试音频")
+    result = Post(
         platform=Platform(platform, "抖音"),
         title="测试音频",
         url=DOUYIN_URL,
@@ -94,8 +94,8 @@ def _audio_result(platform: str = "douyin"):
 
 def _video_result(platform: str = "douyin"):
     source = MediaSource(_never_load, url="https://media.example/video.mp4")
-    content = VideoContent(source, title="测试视频", format="mp4")
-    result = ParseResult(
+    content = VideoContent(source, title="测试视频")
+    result = Post(
         platform=Platform(platform, "抖音"),
         title="测试视频",
         url=DOUYIN_URL,
@@ -125,10 +125,9 @@ class _FakeParser:
         self.parse_calls.append({"text": text, "platform_name": platform_name})
         return self.result
 
-    async def load_media(self, result, *, sources=None, timeout=None):
+    async def load_media(self, *, sources=None, timeout=None):
         self.load_calls.append(
             {
-                "result": result,
                 "sources": list(sources or []),
                 "timeout": timeout,
             }
@@ -447,7 +446,7 @@ def test_parser_prefers_video_over_audio_when_both_exist(
             audio_result, audio_source = _audio_result()
             result = audio_result
             result.contents.append(
-                VideoContent(video_source, title="测试视频", format="mp4")
+                VideoContent(video_source, title="测试视频")
             )
             fake = _FakeParser(
                 result,
@@ -496,7 +495,7 @@ def test_parser_without_video_or_audio_fails_readably(tmp_path, ffmpeg_tools):
             plugin = await start_plugin(
                 ctx, _config(ffmpeg_tools, base_url=server.vision_base_url)
             )
-            result = ParseResult(
+            result = Post(
                 platform=Platform("douyin", "抖音"),
                 title="没有媒体",
                 url=DOUYIN_URL,

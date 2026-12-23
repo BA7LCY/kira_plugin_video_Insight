@@ -19,6 +19,7 @@ from video_insight_plugin.core.parse_fallback import (
 from video_insight_plugin.core.parser_engine.models import (
     AudioContent,
     MediaSource,
+    TextContent,
     VideoContent,
 )
 from video_insight_plugin.core.security import SafeHTTP
@@ -401,28 +402,36 @@ def test_parse_unmatched_link_builds_and_downloads_direct_media(tmp_path: Path) 
     assert isinstance(result.contents[0], VideoContent)
     assert result.contents[0].source.url == _VIDEO_URL
     assert result.contents[0].title == "直链视频"
-    assert result.contents[0].format == "mp4"
-    assert result.contents[0].size == len(payload)
+    assert result.contents[0].source.format == "mp4"
+    assert result.contents[0].source.size_bytes == len(payload)
 
 
 def test_parse_unmatched_link_builds_audio_content(tmp_path: Path) -> None:
     body = _AUDIO_PREFIX + b"audio"
 
     def handler(request: httpx.Request) -> httpx.Response:
-        del request
+        if request.headers.get("range"):
+            return httpx.Response(
+                206,
+                headers={
+                    "content-type": "audio/mpeg",
+                    "content-range": f"bytes 0-{len(body) - 1}/{len(body)}",
+                },
+                content=body,
+            )
         return httpx.Response(
-            206,
+            200,
             headers={
                 "content-type": "audio/mpeg",
-                "content-range": f"bytes 0-{len(body) - 1}/{len(body)}",
+                "content-length": str(len(body)),
             },
             content=body,
         )
 
-    async def scenario() -> Any:
+    async def scenario() -> tuple[Any, Path]:
         http = SafeHTTP(transport=httpx.MockTransport(handler))
         try:
-            return await parse_unmatched_link(
+            result = await parse_unmatched_link(
                 _Service(),
                 "https://93.184.216.34/song.mp3",
                 platform="",
@@ -435,15 +444,25 @@ def test_parse_unmatched_link_builds_audio_content(tmp_path: Path) -> None:
                 ffmpeg_path="",
                 temp_dir=tmp_path,
             )
+            assert result is not None
+            path = await result.contents[0].source.get_path()
+            return result, path
         finally:
             await http.aclose()
 
-    result = asyncio.run(scenario())
-    assert result is not None
+    result, path = asyncio.run(scenario())
     assert result.platform.name == "direct_media"
     assert isinstance(result.contents[0], AudioContent)
     assert result.contents[0].title == "直链音频"
-    assert result.contents[0].format == "mp3"
+    assert result.contents[0].source.url == "https://93.184.216.34/song.mp3"
+    assert result.contents[0].source.format == "mp3"
+    assert result.contents[0].source.size_bytes == len(body)
+    audio_url = "https://93.184.216.34/song.mp3"
+    expected = (
+        tmp_path / f"direct-{hashlib.md5(audio_url.encode()).hexdigest()[:16]}.mp3"
+    )
+    assert path == expected
+    assert path.read_bytes() == body
 
 
 def test_parse_unmatched_link_keeps_original_error_for_page_when_fallback_disabled() -> None:
@@ -675,7 +694,10 @@ def test_parse_unmatched_link_builds_ytdlp_result_and_hides_signed_urls(
                 temp_dir=tmp_path,
             )
             assert result is not None
-            path = await result.contents[0].source.get_path()
+            video = next(
+                item for item in result.contents if isinstance(item, VideoContent)
+            )
+            path = await video.source.get_path()
             return result, path
         finally:
             await http.aclose()
@@ -685,15 +707,19 @@ def test_parse_unmatched_link_builds_ytdlp_result_and_hides_signed_urls(
     assert result.platform.name == "yt_dlp"
     assert result.platform.display_name == "yt-dlp 通用解析"
     assert result.title == "Example Video"
-    assert result.text == "A description"
+    assert [
+        item.text for item in result.contents if isinstance(item, TextContent)
+    ] == ["A description"]
+    assert result.author is not None
     assert result.author.name == "Example Channel"
     assert result.timestamp == 1700000000
     assert result.url == "https://93.184.216.34/watch"
-    content = result.contents[0]
-    assert isinstance(content, VideoContent)
+    content = next(
+        item for item in result.contents if isinstance(item, VideoContent)
+    )
     assert content.title == "Example Video"
     assert content.duration == 12.0
-    assert content.format == "mp4"
+    assert content.source.format == "mp4"
     assert content.source.url == ""
     assert downloader.extract_calls == [
         ("https://93.184.216.34/watch", {"no_warnings": True})

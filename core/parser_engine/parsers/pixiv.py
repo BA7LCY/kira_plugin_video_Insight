@@ -2,11 +2,12 @@ import asyncio
 import html as html_module
 import re
 import zipfile
-from collections.abc import Awaitable
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from re import Match
 from typing import Any, ClassVar
+from urllib.parse import quote, urlencode
 
 import httpx
 from PIL import Image
@@ -17,18 +18,26 @@ from ..downloaders import AiohttpDownloader
 from ..exception import ParseException
 from ..models import (
     Author,
+    Comment,
     Content,
-    FileContent,
+    GalleryContent,
     ImageContent,
     MediaSource,
-    ParseResult,
     Platform,
-    SendGroup,
+    Post,
+    StickerContent,
+    TextContent,
 )
+from ..utils.comments import comment_media_url, parse_comment_count, parse_comment_id
 from ..utils.cookie import CookieJar
+from ..utils.counts import parse_count
+from ..utils.url import is_trusted_https_url
 from .base import BaseParser, handle
 
 PIXIV_BASE = "https://www.pixiv.net"
+PIXIV_THUMBNAIL_HOSTS = ("i.pximg.net",)
+PIXIV_PREVIEW_HOSTS = (*PIXIV_THUMBNAIL_HOSTS, "s.pximg.net")
+PIXIV_TIMEZONE = timezone(timedelta(hours=9))
 PIXIV_IMG_HEADERS: dict[str, str] = {
     "Referer": f"{PIXIV_BASE}/",
     "User-Agent": COMMON_HEADER["User-Agent"],
@@ -79,10 +88,17 @@ class PixivAPI:
             raise ParseException(f"Pixiv API 请求失败: {e}") from e
         if resp.status_code != 200:
             raise ParseException(f"Pixiv API 返回 HTTP {resp.status_code}")
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise ParseException("Pixiv API 返回了无效的 JSON") from exc
+        if not isinstance(data, dict):
+            raise ParseException("Pixiv API 返回了无效的响应")
         if data.get("error"):
             msg = data.get("message", "未知错误")
             raise ParseException(f"Pixiv API 错误: {msg}")
+        if "body" not in data:
+            raise ParseException("Pixiv API 响应缺少 body")
         return data["body"]
 
     async def get_raw(self, url: str) -> httpx.Response:
@@ -90,6 +106,39 @@ class PixivAPI:
         return await self.client.get(url)
 
     # ---- 作品 ----
+
+    async def search_artworks(self, keyword: str, page: int) -> list[Any]:
+        """Request a page of all-ages works from Pixiv's web search.
+
+        Args:
+            keyword: Search tags.
+            page: One-based Pixiv result page.
+
+        Returns:
+            Raw illustration, manga, and ugoira search entries.
+
+        Raises:
+            ParseException: The request failed or the result list is missing.
+        """
+        tag = quote(keyword, safe="")
+        if tag in {".", ".."}:
+            tag = tag.replace(".", "%2E")
+        query = urlencode(
+            {
+                "word": keyword,
+                "order": "date_d",
+                "mode": "safe",
+                "p": page,
+                "s_mode": "s_tag",
+                "type": "all",
+            }
+        )
+        body = await self._get(f"/ajax/search/artworks/{tag}?{query}")
+        match body:
+            case {"illustManga": {"data": list(rows)}}:
+                return rows
+            case _:
+                raise ParseException("Pixiv API 返回了无效的作品搜索结果")
 
     async def get_illust_detail(self, pid: str) -> dict[str, Any]:
         return await self._get(f"/ajax/illust/{pid}")  # type: ignore[return-value]
@@ -123,6 +172,29 @@ class PixivAPI:
 
     async def get_novel_detail(self, nid: str) -> dict[str, Any]:
         return await self._get(f"/ajax/novel/{nid}")  # type: ignore[return-value]
+
+    async def get_comments(
+        self, kind: str, level: str, params: dict[str, str | int]
+    ) -> list[Any]:
+        """Read an optional page of Pixiv comments.
+
+        Args:
+            kind: Pixiv's artwork or novel resource name.
+            level: The roots or replies endpoint.
+            params: Page and resource identifiers for that endpoint.
+
+        Returns:
+            Raw comment rows, or an empty list if the request fails.
+        """
+        try:
+            body = await self._get(f"/ajax/{kind}/comments/{level}?{urlencode(params)}")
+        except (ParseException, RecursionError):
+            return []
+        match body:
+            case {"comments": list(rows)}:
+                return rows
+            case _:
+                return []
 
     # ---- 系列 ----
 
@@ -166,12 +238,9 @@ class PixivHelper:
     @staticmethod
     def format_tags(tags_data: dict[str, Any]) -> str:
         """格式化标签：#原文(翻译) 或 #原文"""
-        tags = tags_data.get("tags", [])
         parts: list[str] = []
-        for tag_info in tags:
-            tag = tag_info.get("tag", "")
-            if not tag:
-                continue
+        for tag_info in PixivHelper.tag_entries(tags_data):
+            tag = tag_info["tag"]
             translation_obj = tag_info.get("translation")
             if isinstance(translation_obj, dict):
                 translation = translation_obj.get("en", "")
@@ -182,6 +251,27 @@ class PixivHelper:
             else:
                 parts.append(f"#{tag}")
         return ", ".join(parts)
+
+    @staticmethod
+    def tag_entries(data: object) -> tuple[dict[str, Any], ...]:
+        """Read the named tags from the Pixiv artwork or novel payload.
+
+        Args:
+            data: The work's tags object.
+
+        Returns:
+            Tag entries in the order reported by Pixiv.
+        """
+        tags = data.get("tags") if isinstance(data, dict) else None
+        if not isinstance(tags, list):
+            return ()
+        return tuple(
+            entry
+            for entry in tags
+            if isinstance(entry, dict)
+            and isinstance(entry.get("tag"), str)
+            and entry["tag"]
+        )
 
     @staticmethod
     def build_text(body: dict[str, Any]) -> str:
@@ -195,40 +285,18 @@ class PixivHelper:
         return "\n".join(parts)
 
     @staticmethod
-    def clean_novel_text(text: str) -> str:
-        text = text.replace("[newpage]", "\n\n---\n\n")
-        text = re.sub(r"\[\[jumpuri:\s*([^>]+?)\s*>[^\]]*\]\]", r"\1", text)
-        text = re.sub(r"\[\[rb:\s*([^>]+?)\s*>[^\]]*\]\]", r"\1", text)
-        text = re.sub(r"\[\[jump:[^\]]*\]\]", "", text)
-        return text
-
-    @staticmethod
-    def parse_timestamp(date_str: str) -> int | None:
-        if not date_str:
+    def parse_timestamp(date_str: object) -> int | None:
+        if not isinstance(date_str, str) or not date_str:
             return None
         try:
             dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=PIXIV_TIMEZONE)
             return int(dt.timestamp())
-        except (ValueError, TypeError):
+        except (ValueError, OverflowError, OSError):
             return None
 
     # ---- 文件构建 ----
-
-    @staticmethod
-    def imgs_to_pdf(img_paths: list[Path], save_path: Path) -> Path:
-        if not img_paths:
-            raise ParseException("图片列表为空")
-        images: list[Image.Image] = []
-        for img_path in img_paths:
-            with Image.open(img_path) as img:
-                images.append(img.convert("RGB"))
-        images[0].save(
-            save_path,
-            "PDF",
-            save_all=True,
-            append_images=images[1:],
-        )
-        return save_path
 
     @staticmethod
     def build_gif_sync(
@@ -270,6 +338,13 @@ class PixivParser(BaseParser):
             config, headers=PIXIV_IMG_HEADERS, proxy=self.proxy
         )
         self._resources.push_async_callback(self.downloader.close)
+        self.preview_downloader = AiohttpDownloader(
+            config,
+            headers=PIXIV_IMG_HEADERS,
+            proxy=self.proxy,
+            trusted_hosts=PIXIV_PREVIEW_HOSTS,
+        )
+        self._resources.push_async_callback(self.preview_downloader.close)
         self.mycfg = config.parser.pixiv
         self.cookiejar = CookieJar(config, self.mycfg, domain="pixiv.net")
         self.api = PixivAPI(
@@ -280,13 +355,146 @@ class PixivParser(BaseParser):
 
         self._resources.push_async_callback(self.api.close)
 
-    async def _build_pdf(self, img_paths_task: Awaitable[list[Path]], pid: str) -> Path:
-        paths = await img_paths_task
-        if not paths:
-            raise ParseException("漫画图片下载失败")
-        pdf_path = self.cfg.temp_dir / f"pixiv_{pid}.pdf"
-        await asyncio.to_thread(PixivHelper.imgs_to_pdf, paths, pdf_path)
-        return pdf_path
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[Post]:
+        """Search all-ages artworks by tag.
+
+        Args:
+            keyword: Tags to search for.
+            page: One-based Pixiv result page.
+            count: Requested batch size. Pixiv returns its default page size.
+
+        Returns:
+            Candidates in Pixiv's search order, with parseable artwork URLs.
+        """
+        keyword = keyword.strip()
+        if not keyword or count < 1:
+            return []
+
+        results: list[Post] = []
+        rows = await self.api.search_artworks(keyword, max(1, page))
+        for row in rows:
+            if not isinstance(row, dict) or self._nsfw_action(
+                str(row.get("xRestrict"))
+            ):
+                continue
+            pid = str(row.get("id", ""))
+            title = row.get("title")
+            if (
+                not re.fullmatch(r"[0-9]+", pid)
+                or not isinstance(title, str)
+                or not title.strip()
+            ):
+                continue
+            author = row.get("userName")
+            author = author.strip() if isinstance(author, str) else ""
+            thumbnail = row.get("url")
+            results.append(
+                Post(
+                    platform=self.platform,
+                    contents=None,
+                    source_id=pid,
+                    title=title.strip(),
+                    url=f"{PIXIV_BASE}/artworks/{pid}",
+                    cover=ImageContent(
+                        self.preview_downloader.download(
+                            thumbnail, default_suffix=".jpg"
+                        )
+                    )
+                    if isinstance(thumbnail, str)
+                    and is_trusted_https_url(thumbnail, PIXIV_THUMBNAIL_HOSTS)
+                    else None,
+                    author=Author(author) if author else None,
+                )
+            )
+        return results
+
+    async def _fetch_comments(
+        self, work_id: str, detail: dict[str, Any], *, novel: bool = False
+    ) -> tuple[list[Comment], int | None]:
+        limit = self.cfg.collection.max_comments
+        if limit <= 0 or detail.get("commentOff") in (1, "1"):
+            return [], None
+        total = parse_comment_count(detail.get("commentCount"))
+        if total == 0:
+            return [], total
+
+        kind, id_param = ("novels", "novel_id") if novel else ("illusts", "illust_id")
+        rows = await self.api.get_comments(
+            kind, "roots", {id_param: work_id, "offset": 0, "limit": limit}
+        )
+        sticker_sources: dict[str, MediaSource] = {}
+
+        async def read_thread(row: Any, load_replies: bool) -> Comment | None:
+            comment = self._read_comment(row, sticker_sources)
+            if comment is None or not load_replies or row.get("hasReplies") is not True:
+                return comment
+            comment_id = str(row.get("id", ""))
+            if not re.fullmatch(r"[0-9]+", comment_id):
+                return comment
+            replies = await self.api.get_comments(
+                kind, "replies", {"comment_id": comment_id, "page": 1}
+            )
+            return replace(
+                comment,
+                replies=tuple(
+                    reply
+                    for item in replies
+                    if (reply := self._read_comment(item, sticker_sources)) is not None
+                ),
+            )
+
+        reply_request_limit = limit if self.cfg.collection.fetch_comment_replies else 0
+        threads = await asyncio.gather(
+            *(
+                read_thread(row, index < reply_request_limit)
+                for index, row in enumerate(rows)
+            )
+        )
+        return [comment for comment in threads if comment is not None], total
+
+    def _read_comment(
+        self, row: object, sticker_sources: dict[str, MediaSource]
+    ) -> Comment | None:
+        if not isinstance(row, dict):
+            return None
+
+        raw_text = row.get("comment")
+        text = (
+            html_module.unescape(raw_text).strip() if isinstance(raw_text, str) else ""
+        )
+        stamp_id = parse_comment_count(row.get("stampId"))
+        if not text and not stamp_id:
+            return None
+
+        body: list[TextContent | StickerContent] = []
+        if stamp_id:
+            if text:
+                body.append(TextContent(f"{text} "))
+            stamp_url = f"https://s.pximg.net/common/images/stamp/generated-stamps/{stamp_id}_s.jpg"
+            if (source := sticker_sources.get(stamp_url)) is None:
+                source = self.preview_downloader.download(
+                    stamp_url, default_suffix=".jpg"
+                )
+                sticker_sources[stamp_url] = source
+            body.append(StickerContent(source, "[贴纸]"))
+
+        author = row.get("userName")
+        reply_name = row.get("replyToUserName")
+        avatar_url = comment_media_url(row.get("img"), PIXIV_PREVIEW_HOSTS)
+        return Comment(
+            source_id=parse_comment_id(row.get("id")),
+            author=(author.strip() or "匿名用户")
+            if isinstance(author, str)
+            else "匿名用户",
+            contents=tuple(body) or ((TextContent(text),) if text else ()),
+            timestamp=PixivHelper.parse_timestamp(row.get("commentDate")),
+            avatar=self.preview_downloader.download(avatar_url, default_suffix=".jpg")
+            if avatar_url
+            else None,
+            reply_name=reply_name.strip() if isinstance(reply_name, str) else "",
+        )
 
     async def _build_gif(self, pid: str, meta_body: dict[str, Any]) -> Path:
         zip_url = meta_body.get("originalSrc") or meta_body.get("src", "")
@@ -324,11 +532,14 @@ class PixivParser(BaseParser):
         body = await self.api.get_user_detail(uid)
         name = body.get("name", "未知作者")
         avatar_url = body.get("imageBig") or body.get("image")
+        user_id = parse_count(uid)
         return Author(
             name,
             avatar=self.downloader.download(avatar_url, default_suffix=".jpg")
             if avatar_url
             else None,
+            source_id=str(user_id) if user_id else None,
+            profile_url=f"{PIXIV_BASE}/users/{user_id}" if user_id else None,
         )
 
     def _cover_contents(self, cover_url: str) -> list[Content]:
@@ -379,17 +590,14 @@ class PixivParser(BaseParser):
         )
 
     @handle("pixiv.net/artworks", r"pixiv\.net/artworks/(?P<pid>\d+)")
-    async def _handle_artworks(self, searched: Match[str]) -> ParseResult:
+    async def _handle_artworks(self, searched: Match[str]) -> Post:
         pid = searched.group("pid")
         body = await self.api.get_illust_detail(pid)
-        illust_type = int(body.get("illustType", 0))
-        if illust_type == 1:
-            return await self._handle_manga(pid, body)
         return await self._handle_illust(pid, body)
 
     @handle("pid", r"(?<![a-zA-Z])pid\s*(?P<pid>\d+)")
     @handle("pixivid", r"(?<![a-zA-Z])pixivid\s*(?P<pid>\d+)")
-    async def _handle_pid(self, searched: Match[str]) -> ParseResult:
+    async def _handle_pid(self, searched: Match[str]) -> Post:
         pid = searched.group("pid")
         # 先尝试插画/漫画 API
         try:
@@ -397,9 +605,6 @@ class PixivParser(BaseParser):
         except ParseException:
             body = None
         if body is not None:
-            illust_type = int(body.get("illustType", 0))
-            if illust_type == 1:
-                return await self._handle_manga(pid, body)
             return await self._handle_illust(pid, body)
         # 再尝试小说 API
         try:
@@ -410,91 +615,78 @@ class PixivParser(BaseParser):
 
     @handle("pixiv.net/novel/show", r"pixiv\.net/novel/show\.php\?id=(?P<nid>\d+)")
     @handle("pixiv.net/novel/", r"pixiv\.net/novel/(?P<nid>\d+)")
-    async def _handle_novel(self, searched: Match[str]) -> ParseResult:
+    async def _handle_novel(self, searched: Match[str]) -> Post:
         nid = searched.group("nid")
         body = await self.api.get_novel_detail(nid)
         return await self._handle_novel_core(nid, body)
 
-    async def _handle_novel_core(self, nid: str, body: dict[str, Any]) -> ParseResult:
+    async def _handle_novel_core(self, nid: str, body: dict[str, Any]) -> Post:
         if self._nsfw_action(body.get("xRestrict")) == "ignore":
-            return self.result(extra={"info": "R18/R18G 内容已忽略"})
+            return Post(platform=self.platform, extra={"info": "R18/R18G 内容已忽略"})
 
         user_id = body.get("userId", "")
         author = await self._get_author(user_id)
 
         title = body.get("title") or ""
         text = PixivHelper.build_text(body)
+        summary: list[Content] = [TextContent(text)] if text else []
         character_count = int(body.get("characterCount", 0))
 
         # 封面
         cover_contents = self._cover_contents(body.get("coverUrl", ""))
 
         # 小说正文：直接从 API 的 content 字段获取
-        novel_text = body.get("content", "")
-        if not novel_text:
+        novel_text = body.get("content")
+        if not isinstance(novel_text, str) or not novel_text:
             raise ParseException("小说正文为空")
-        novel_text = PixivHelper.clean_novel_text(novel_text)
-        txt_path = self.cfg.temp_dir / f"pixiv_{nid}.txt"
-        await asyncio.to_thread(
-            lambda: txt_path.write_text(novel_text, encoding="utf-8")
-        )
-
-        send_groups: list[SendGroup] = [
-            SendGroup(
-                contents=[
-                    FileContent(
-                        MediaSource.from_path(txt_path),
-                        name=txt_path.name,
-                        size=txt_path.stat().st_size,
-                    )
-                ],
-                render_card=True,
-            )
-        ]
 
         extra: dict[str, Any] = {}
         if character_count > 0:
             extra["info"] = f"字数: {character_count}"
 
-        return self.result(
+        comments, comment_count = await self._fetch_comments(nid, body, novel=True)
+        return Post(
+            platform=self.platform,
             author=author,
             title=title,
-            text=text,
             url=f"{PIXIV_BASE}/novel/show.php?id={nid}",
-            contents=cover_contents,
-            send_groups=send_groups,
+            tags=tuple(
+                entry["tag"] for entry in PixivHelper.tag_entries(body.get("tags"))
+            ),
+            view_count=parse_count(body.get("viewCount")),
+            contents=[*summary, *cover_contents, TextContent(novel_text)],
             extra=extra,
+            comments=comments,
+            comment_count=comment_count,
+            like_count=parse_count(body.get("likeCount")),
+            favorite_count=parse_count(body.get("bookmarkCount")),
         )
 
-    async def _handle_illust(self, pid: str, body: dict[str, Any]) -> ParseResult:
+    async def _handle_illust(self, pid: str, body: dict[str, Any]) -> Post:
         if self._nsfw_action(body.get("xRestrict")) == "ignore":
-            return self.result(extra={"info": "R18/R18G 内容已忽略"})
+            return Post(platform=self.platform, extra={"info": "R18/R18G 内容已忽略"})
 
         user_id = body.get("userId", "")
         author = await self._get_author(user_id)
 
         title = body.get("title") or ""
         text = PixivHelper.build_text(body)
-        page_count = int(body.get("pageCount", 1))
+        summary: list[Content] = [TextContent(text)] if text else []
         illust_type = int(body.get("illustType", 0))
         cover_url = body.get("urls", {}).get("regular", "")
         create_date = body.get("createDate", "")
 
         cover_contents = self._cover_contents(cover_url)
 
-        # 动图：尝试获取 ugoira meta，失败时回退为普通插画
-        ugoira_meta: dict[str, Any] | None = None
-        if illust_type == 2:
-            ugoira_meta = await self.api.get_ugoira_meta_safe(pid)
-            if ugoira_meta is None:
-                illust_type = 0  # 回退为普通插画处理
+        ugoira_meta = (
+            await self.api.get_ugoira_meta_safe(pid) if illust_type == 2 else None
+        )
 
-        content_contents: list[Content] = []
-        if illust_type == 2 and ugoira_meta is not None:
-            content_contents.append(
+        images: list[ImageContent] = []
+        if ugoira_meta is not None:
+            images.append(
                 ImageContent(
                     MediaSource(lambda: self._build_gif(pid, ugoira_meta)),
-                    format="gif",
                 )
             )
         else:
@@ -511,112 +703,36 @@ class PixivParser(BaseParser):
                     and min(width, height) > 0
                     else None
                 )
-                content_contents.append(
+                images.append(
                     ImageContent(
                         self.downloader.download(url, default_suffix=".jpg"),
                         dimensions=dimensions,
                     )
                 )
-            if not content_contents:
-                raise ParseException("未找到插画图片")
-        send_groups = [SendGroup(contents=content_contents, render_card=True)]
-
+            if not images:
+                raise ParseException("未找到作品原图")
         extra: dict[str, Any] = {}
-        if page_count > 1:
-            extra["info"] = f"共 {page_count} 张"
-        if ugoira_meta is None and int(body.get("illustType", 0)) == 2:
-            fallback_msg = "动图元数据获取失败，已回退为静态图片"
-            extra["info"] = (
-                f"{extra['info']}\n{fallback_msg}"
-                if extra.get("info")
-                else fallback_msg
-            )
+        if illust_type == 1 and (series := await self._get_series_info(body, user_id)):
+            extra["info"] = series
+        elif illust_type == 2 and ugoira_meta is None:
+            extra["info"] = "动图元数据获取失败，已回退为静态图片"
 
-        return self.result(
+        comments, comment_count = await self._fetch_comments(pid, body)
+        return Post(
+            platform=self.platform,
             author=author,
             title=title,
-            text=text,
             url=f"{PIXIV_BASE}/artworks/{pid}",
-            contents=cover_contents,
-            send_groups=send_groups,
+            tags=tuple(
+                entry["tag"] for entry in PixivHelper.tag_entries(body.get("tags"))
+            ),
+            view_count=parse_count(body.get("viewCount")),
+            contents=[*summary, GalleryContent(tuple(images))],
+            cover=cover_contents[0] if cover_contents else None,
             timestamp=PixivHelper.parse_timestamp(create_date),
             extra=extra,
-        )
-
-    async def _handle_manga(self, pid: str, body: dict[str, Any]) -> ParseResult:
-        if self._nsfw_action(body.get("xRestrict")) == "ignore":
-            return self.result(extra={"info": "R18/R18G 内容已忽略"})
-
-        user_id = body.get("userId", "")
-        author = await self._get_author(user_id)
-
-        title = body.get("title") or ""
-        text = PixivHelper.build_text(body)
-        page_count = int(body.get("pageCount", 1))
-        cover_url = body.get("urls", {}).get("regular", "")
-        create_date = body.get("createDate", "")
-
-        # 系列信息
-        extra_info = await self._get_series_info(body, user_id)
-
-        # max_page 限制
-        max_page = self.mycfg.max_page or 0
-        if max_page > 0 and page_count > max_page:
-            cover_contents = self._cover_contents(cover_url)
-            max_page_msg = (
-                f"漫画共 {page_count} 页，超过最大页数 {max_page}，跳过下载。"
-            )
-            extra: dict[str, Any] = {}
-            if extra_info:
-                extra["info"] = f"{extra_info}\n{max_page_msg}"
-            else:
-                extra["info"] = max_page_msg
-            return self.result(
-                author=author,
-                title=title,
-                text=text,
-                url=f"{PIXIV_BASE}/artworks/{pid}",
-                contents=cover_contents,
-                send_groups=[SendGroup(contents=cover_contents, render_card=True)],
-                timestamp=PixivHelper.parse_timestamp(create_date),
-                extra=extra,
-            )
-
-        # 封面
-        cover_contents = self._cover_contents(cover_url)
-
-        # 下载漫画页并构建 PDF
-        pages = await self.api.get_pages(pid)
-        img_urls = [p.get("urls", {}).get("original", "") for p in pages]
-        img_urls = [u for u in img_urls if u]
-        if not img_urls:
-            raise ParseException("未找到漫画图片")
-
-        pdf_source = MediaSource(
-            lambda: self._build_pdf(
-                self.downloader.download_imgs_without_raise(img_urls),
-                pid,
-            )
-        )
-
-        send_groups: list[SendGroup] = [
-            SendGroup(
-                contents=[FileContent(pdf_source, name=f"pixiv_{pid}.pdf")],
-                render_card=True,
-            )
-        ]
-
-        extra: dict[str, Any] = {}
-        if extra_info:
-            extra["info"] = extra_info
-
-        return self.result(
-            author=author,
-            title=title,
-            text=text,
-            url=f"{PIXIV_BASE}/artworks/{pid}",
-            contents=cover_contents,
-            send_groups=send_groups,
-            timestamp=PixivHelper.parse_timestamp(create_date),
-            extra=extra,
+            comments=comments,
+            comment_count=comment_count,
+            like_count=parse_count(body.get("likeCount")),
+            favorite_count=parse_count(body.get("bookmarkCount")),
         )

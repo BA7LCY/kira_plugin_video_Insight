@@ -1,14 +1,13 @@
 """随解析引擎内置的各平台默认值。
 
-由 astrbot_plugin_parser v2.2.8 的 `_conf_schema.json` 生成（AGPL-3.0），
-只保留 schema 默认值；界面说明和选项列表放在本插件的 `schema.json`。
-上游模板里没有的值（例如多数平台的 `show_cover`）故意不收录，
-这样读取 ParserItem 时返回 None。
+由 astrbot_plugin_parser v2.4.2（commit 74b7265）的 `_conf_schema.json`
+`parsers_template.templates` 生成（AGPL-3.0），只保留 schema 默认值；界面说明
+和选项列表放在本插件的 `schema.json`。上游模板里没有的值故意不收录。
 
-与上游默认不同，本插件除 qzone 和 metube 外全部默认启用，让主动调用
-的 parse_link 开箱即覆盖 30 多个平台。metube 必须保持关闭：它的链接
-规则和 YouTube 重叠，而且依赖外部 MeTube 服务。用户在 KiraAI 配置
-页面通过普通表单开关平台、填写 Cookie 和高级项，由
+与上游默认不同，本插件的 Metube 保持关闭：它的链接规则和 YouTube 重叠，
+而且依赖外部 MeTube 服务。QQ空间、酷安和老福特按上游默认关闭。其余平台
+默认启用，让主动调用的 parse_link 开箱即覆盖 30 多个平台。用户在 KiraAI
+配置页面通过普通表单开关平台、填写 Cookie 和高级项，由
 `core/parser_form.py` 转成 `build_platform_nodes()` 使用的映射。
 """
 
@@ -53,11 +52,7 @@ PLATFORM_DEFAULTS: dict[str, dict[str, Any]] = {
         "enable": True,
         "use_proxy": False,
         "cookies": "",
-        "show_body_text": True,
-        "use_original_image": True,
-        "mixed_layout": True,
-        "video_send_mode": "first",
-        "video_only": False
+        "use_original_image": True
     },
     "weibo": {
         "enable": True,
@@ -67,10 +62,14 @@ PLATFORM_DEFAULTS: dict[str, dict[str, Any]] = {
     "zhihu": {
         "enable": True,
         "use_proxy": False,
-        "cookies": "",
-        "card_text_limit": 2000
+        "cookies": ""
     },
-    "tieba": {
+    "qzone": {
+        "enable": False,
+        "use_proxy": False,
+        "cookies": ""
+    },
+    "shipinhao": {
         "enable": True,
         "use_proxy": False,
         "cookies": ""
@@ -78,62 +77,9 @@ PLATFORM_DEFAULTS: dict[str, dict[str, Any]] = {
     "wechat_article": {
         "enable": True,
         "use_proxy": False,
-        "show_cover": True,
         "video_quality": "720"
     },
-    "qzone": {
-        "enable": False,
-        "use_proxy": False,
-        "cookies": "",
-        "send_blue_links": False
-    },
-    "shipinhao": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
     "qqchannel": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "fanqie": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "github": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "steam": {
-        "enable": True,
-        "use_proxy": True
-    },
-    "linuxdo": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "taptap": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "v2ex": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "hupu": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "cnblogs": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "toutiao": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "miyoushe": {
         "enable": True,
         "use_proxy": False
     },
@@ -141,19 +87,21 @@ PLATFORM_DEFAULTS: dict[str, dict[str, Any]] = {
         "enable": True,
         "use_proxy": False
     },
+    "tieba": {
+        "enable": True,
+        "use_proxy": False,
+        "cookies": ""
+    },
+    "fanqie": {
+        "enable": True,
+        "use_proxy": False,
+        "cookies": ""
+    },
+    "toutiao": {
+        "enable": True,
+        "use_proxy": False
+    },
     "douban": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "csdn": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "gitee": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "gitlab": {
         "enable": True,
         "use_proxy": False
     },
@@ -165,20 +113,62 @@ PLATFORM_DEFAULTS: dict[str, dict[str, Any]] = {
     "allcpp": {
         "enable": True,
         "use_proxy": False,
-        "cookies": "",
-        "show_work_content": False,
-        "text_max_length": 100
+        "cookies": ""
     },
     "pixiv": {
         "enable": True,
         "use_proxy": True,
-        "cookies": "",
-        "max_page": 0
+        "cookies": ""
     },
     "nga": {
         "enable": True,
         "use_proxy": False,
         "cookies": ""
+    },
+    "taptap": {
+        "enable": True,
+        "use_proxy": False
+    },
+    "coolapk": {
+        "enable": False,
+        "use_proxy": False
+    },
+    "miyoushe": {
+        "enable": True,
+        "use_proxy": False
+    },
+    "hupu": {
+        "enable": True,
+        "use_proxy": False
+    },
+    "csdn": {
+        "enable": True,
+        "use_proxy": False
+    },
+    "cnblogs": {
+        "enable": True,
+        "use_proxy": False
+    },
+    "lofter": {
+        "enable": False,
+        "use_proxy": False
+    },
+    "linuxdo": {
+        "enable": True,
+        "use_proxy": False,
+        "cookies": ""
+    },
+    "github": {
+        "enable": True,
+        "use_proxy": False
+    },
+    "gitee": {
+        "enable": True,
+        "use_proxy": False
+    },
+    "gitlab": {
+        "enable": True,
+        "use_proxy": False
     },
     "tiktok": {
         "enable": True,
@@ -212,6 +202,14 @@ PLATFORM_DEFAULTS: dict[str, dict[str, Any]] = {
         "video_format": "mp4",
         "wait_timeout": 600,
         "delete_after_fetch": True
+    },
+    "v2ex": {
+        "enable": True,
+        "use_proxy": True
+    },
+    "steam": {
+        "enable": True,
+        "use_proxy": True
     }
 }
 
@@ -220,6 +218,7 @@ PLATFORM_DISPLAY_NAMES: dict[str, str] = {
     "allcpp": "CPP",
     "bilibili": "B站",
     "cnblogs": "博客园",
+    "coolapk": "酷安",
     "csdn": "CSDN",
     "douban": "豆瓣",
     "douyin": "抖音",
@@ -231,6 +230,7 @@ PLATFORM_DISPLAY_NAMES: dict[str, str] = {
     "instagram": "Instagram",
     "kuaishou": "快手",
     "linuxdo": "Linux DO",
+    "lofter": "老福特",
     "metube": "油管(Metube)",
     "miyoushe": "米游社",
     "nga": "NGA",
@@ -251,7 +251,7 @@ PLATFORM_DISPLAY_NAMES: dict[str, str] = {
     "xiaoheihe": "小黑盒",
     "xiaohongshu": "小红书",
     "youtube": "油管",
-    "zhihu": "知乎",
+    "zhihu": "知乎"
 }
 
 # 解析器真正读取 cookies 的平台（上游模板含 cookies 字段）。
@@ -263,14 +263,15 @@ COOKIE_PLATFORMS: tuple[str, ...] = (
     "xiaoheihe",
     "weibo",
     "zhihu",
-    "tieba",
     "qzone",
     "shipinhao",
-    "linuxdo",
+    "tieba",
+    "fanqie",
     "acfun",
     "allcpp",
     "pixiv",
     "nga",
+    "linuxdo",
     "tiktok",
     "instagram",
     "youtube",

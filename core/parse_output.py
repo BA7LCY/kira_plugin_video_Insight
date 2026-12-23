@@ -1,4 +1,4 @@
-"""把解析引擎的 ParseResult 转成有界、可读的工具输出。
+"""把解析引擎的 Post 转成有界、可读的工具输出。
 
 这里的输出会直接交给主模型，因此所有解析出来的标题、正文、评论、链接都当作
 不可信数据包裹，并在超出字符预算时按“次要内容优先丢弃”的顺序收缩。
@@ -16,18 +16,20 @@ from .parser_engine.models.content import (
     AudioContent,
     Content,
     FileContent,
-    GraphicsContent,
+    GalleryContent,
     ImageContent,
     LinkContent,
     LivePhotoContent,
+    LiveRoomContent,
+    MarkdownContent,
     PollContent,
-    QuoteContent,
+    PostReferenceContent,
     StickerContent,
     TextContent,
     VideoContent,
 )
 from .parser_engine.models.media import MediaSource
-from .parser_engine.models.result import Comment, ParseResult
+from .parser_engine.models.post import Comment, Post
 
 if TYPE_CHECKING:  # 避免与 parse_media 形成运行时循环依赖
     from .parse_media import ParseDownloadReport
@@ -50,6 +52,9 @@ EXTRA_TOTAL_ITEMS = 400
 NOTE_LIMIT = 1000
 DOWNLOAD_ERROR_LIMIT = 500
 DOWNLOAD_NAME_LIMIT = 200
+CHAPTER_LIMIT = 50
+SUBTITLE_TRACK_LIMIT = 20
+TAG_LIMIT = 30
 
 DEFAULT_PARSE_MAX_CHARS = 16000
 
@@ -86,28 +91,32 @@ _JSON_TRANSLATION = str.maketrans(
 
 _MODERATE_TEXT_LIMITS = {
     "title": 300,
+    "summary": 300,
     "text": 2500,
     "transcript": 1200,
     "alt": 200,
     "description": 300,
-    "fallback_text": 200,
     "name": 200,
     "author": 100,
     "location": 100,
     "reply_to": 100,
+    "reply_name": 100,
+    "device": 80,
     "error": 300,
 }
 _STRONG_TEXT_LIMITS = {
     "title": 120,
+    "summary": 120,
     "text": 600,
     "transcript": 300,
     "alt": 80,
     "description": 120,
-    "fallback_text": 100,
     "name": 120,
     "author": 80,
     "location": 60,
     "reply_to": 60,
+    "reply_name": 60,
+    "device": 40,
     "error": 200,
 }
 
@@ -191,28 +200,100 @@ def _media_url(media: Any) -> str:
     return url if isinstance(url, str) else ""
 
 
-def _serialize_media_common(content: Any) -> dict[str, Any]:
-    data: dict[str, Any] = {}
-    _add(data, "url", _media_url(content))
-    return data
+def _image_url(image: ImageContent | None) -> str:
+    if image is None:
+        return ""
+    return _media_url(image.source)
 
 
-def _serialize_content(content: Content) -> dict[str, Any]:
+def _add_media_details(data: dict[str, Any], source: MediaSource) -> None:
+    """Add size and format when the lazy media source already knows them."""
+    try:
+        size = source.size_bytes
+        format_name = source.format
+    except Exception:
+        return
+    _add(data, "size", _integer(size))
+    _add(data, "format", _clip(format_name, 20))
+
+
+def _content_text(content: Content) -> str:
+    """Return the plain text carried by one content item."""
+    if isinstance(content, (TextContent, MarkdownContent)):
+        return content.text
+    if isinstance(content, LinkContent):
+        return content.plain_text
+    if isinstance(content, PollContent):
+        return content.plain_text
+    if isinstance(content, StickerContent):
+        return content.alt
+    if isinstance(content, ImageContent):
+        return content.description or content.alt
+    if isinstance(content, AudioContent):
+        return "\n".join(part for part in (content.title, content.description) if part)
+    if isinstance(content, VideoContent):
+        return "\n".join(part for part in (content.description, content.ai_summary) if part)
+    if isinstance(content, FileContent):
+        return content.description
+    if isinstance(content, GalleryContent):
+        return "\n".join(
+            part
+            for item in content.items
+            for part in (_content_text(item),)
+            if part.strip()
+        )
+    return ""
+
+
+def _serialize_chapters(content: VideoContent) -> list[dict[str, Any]]:
+    chapters: list[dict[str, Any]] = []
+    for chapter in content.chapters[:CHAPTER_LIMIT]:
+        item: dict[str, Any] = {"title": _clip(chapter.title, 300)}
+        start = _number(chapter.start)
+        if start is not None:
+            item["start"] = start
+        end = _number(chapter.end) if chapter.end is not None else None
+        if end is not None:
+            item["end"] = end
+        chapters.append(item)
+    return chapters
+
+
+def _serialize_subtitle_tracks(content: VideoContent) -> list[dict[str, Any]]:
+    tracks: list[dict[str, Any]] = []
+    for track in content.subtitle_tracks[:SUBTITLE_TRACK_LIMIT]:
+        item: dict[str, Any] = {
+            "language": _clip(track.language, 40),
+            "format": _clip(track.format, 20),
+        }
+        _add(item, "url", _media_url(track.source))
+        if track.automatic:
+            item["automatic"] = True
+        _add(item, "name", _clip(track.name, 120))
+        tracks.append(item)
+    return tracks
+
+
+def _serialize_content(content: Content, depth: int = 0) -> dict[str, Any]:
     """Serialize one content item without resolving any lazy media."""
     if isinstance(content, TextContent):
         data: dict[str, Any] = {"kind": "text"}
+        _add(data, "text", _clip(content.text, CONTENT_TEXT_LIMIT))
+        if content.markdown and content.markdown != content.text:
+            _add(data, "markdown", _clip(content.markdown, CONTENT_TEXT_LIMIT))
+        return data
+
+    if isinstance(content, MarkdownContent):
+        data = {"kind": "markdown"}
         _add(data, "text", _clip(content.text, CONTENT_TEXT_LIMIT))
         return data
 
     if isinstance(content, StickerContent):
         data = {"kind": "sticker"}
         _add(data, "url", _media_url(content.source))
-        _add(data, "fallback_text", _clip(content.fallback_text, 300))
-        return data
-
-    if isinstance(content, QuoteContent):
-        data = {"kind": "quote"}
-        _add(data, "text", _clip(content.text, CONTENT_TEXT_LIMIT))
+        _add(data, "alt", _clip(content.alt, CONTENT_ALT_LIMIT))
+        if content.block:
+            data["block"] = True
         return data
 
     if isinstance(content, LinkContent):
@@ -225,6 +306,7 @@ def _serialize_content(content: Content) -> dict[str, Any]:
 
     if isinstance(content, PollContent):
         data = {"kind": "poll"}
+        _add(data, "text", _clip(content.plain_text, CONTENT_TEXT_LIMIT))
         options: list[dict[str, Any]] = []
         for option in content.options[:30]:
             item: dict[str, Any] = {"text": _clip(option.text, 300)}
@@ -241,82 +323,137 @@ def _serialize_content(content: Content) -> dict[str, Any]:
 
     if isinstance(content, ImageContent):
         data = {"kind": "image"}
-        data.update(_serialize_media_common(content))
+        _add(data, "url", _media_url(content.source))
         _add(data, "alt", _clip(content.alt, CONTENT_ALT_LIMIT))
+        _add(data, "description", _clip(content.description, CONTENT_TEXT_LIMIT))
         _add(data, "dimensions", _dimensions(content.dimensions))
-        _add(data, "size", _integer(content.size))
-        _add(data, "format", _clip(content.format, 20))
+        _add_media_details(data, content.source)
         return data
 
     if isinstance(content, AudioContent):
         data = {"kind": "audio"}
-        data.update(_serialize_media_common(content))
+        _add(data, "url", _media_url(content.source))
         _add(data, "title", _clip(content.title, TITLE_LIMIT))
-        _add(data, "artists", _clip(content.artists, 300))
-        _add(data, "album", _clip(content.album, 300))
+        _add(data, "description", _clip(content.description, CONTENT_TEXT_LIMIT))
         _add(data, "cover_url", _media_url(content.cover))
         _add(data, "duration", _number(content.duration))
-        _add(data, "size", _integer(content.size))
-        _add(data, "format", _clip(content.format, 20))
         _add(data, "transcript", _clip(content.transcript, TRANSCRIPT_LIMIT))
+        _add_media_details(data, content.source)
         return data
 
     if isinstance(content, VideoContent):
         data = {"kind": "video"}
-        data.update(_serialize_media_common(content))
+        _add(data, "url", _media_url(content.source))
         _add(data, "title", _clip(content.title, TITLE_LIMIT))
         _add(data, "cover_url", _media_url(content.cover))
         _add(data, "duration", _number(content.duration))
         _add(data, "dimensions", _dimensions(content.dimensions))
-        _add(data, "size", _integer(content.size))
-        _add(data, "format", _clip(content.format, 20))
-        _add(data, "animated", bool(content.animated))
+        _add(data, "description", _clip(content.description, CONTENT_TEXT_LIMIT))
+        _add(data, "ai_summary", _clip(content.ai_summary, CONTENT_TEXT_LIMIT))
+        _add(data, "view_count", _integer(content.view_count))
+        if content.animated:
+            data["animated"] = True
+        chapters = _serialize_chapters(content)
+        if chapters:
+            data["chapters"] = chapters
+        tracks = _serialize_subtitle_tracks(content)
+        if tracks:
+            data["subtitle_tracks"] = tracks
+        _add_media_details(data, content.source)
         return data
 
     if isinstance(content, FileContent):
         data = {"kind": "file"}
-        data.update(_serialize_media_common(content))
-        _add(data, "name", _clip(content.name, 300))
-        _add(data, "size", _integer(content.size))
+        _add(data, "url", _media_url(content.source))
+        name = content.source.download_filename or content.source.filename
+        _add(data, "name", _clip(name, 300))
+        _add(data, "description", _clip(content.description, CONTENT_TEXT_LIMIT))
+        _add_media_details(data, content.source)
         return data
 
     if isinstance(content, LivePhotoContent):
         data = {"kind": "live_photo"}
-        data.update(_serialize_media_common(content))
-        _add(data, "preview_url", _media_url(content.preview))
-        _add(data, "size", _integer(content.size))
-        _add(data, "format", _clip(content.format, 20))
+        _add(data, "url", _media_url(content.source))
+        _add(data, "preview_url", _image_url(content.preview))
+        _add(data, "duration", _number(content.duration))
+        _add_media_details(data, content.source)
         return data
 
-    if isinstance(content, GraphicsContent):
-        data = {"kind": "graphics"}
-        data.update(_serialize_media_common(content))
-        _add(data, "text", _clip(content.text, CONTENT_TEXT_LIMIT))
-        _add(data, "alt", _clip(content.alt, CONTENT_ALT_LIMIT))
-        _add(data, "dimensions", _dimensions(content.dimensions))
-        _add(data, "size", _integer(content.size))
-        _add(data, "format", _clip(content.format, 20))
+    if isinstance(content, GalleryContent):
+        data = {"kind": "gallery"}
+        items = [_serialize_content(item, depth) for item in content.items[:CONTENT_LIMIT]]
+        if items:
+            data["items"] = items
+        if len(content.items) > CONTENT_LIMIT:
+            data["items_omitted_count"] = len(content.items) - CONTENT_LIMIT
+        _add(data, "background_audio_url", _media_url(content.background_audio))
+        _add(data, "background_start", _number(content.background_start))
+        return data
+
+    if isinstance(content, LiveRoomContent):
+        data = {"kind": "live_room"}
+        _add(data, "status", content.status)
+        _add(data, "viewer_count", _integer(content.viewer_count))
+        _add(data, "viewer_label", _clip(content.viewer_label, 100))
+        _add(
+            data,
+            "categories",
+            [_clip(item, 100) for item in content.categories[:20]],
+        )
+        _add(data, "tags", [_clip(item, 100) for item in content.tags[:20]])
+        _add(data, "cover_url", _image_url(content.cover))
+        _add(data, "keyframe_url", _image_url(content.keyframe))
+        return data
+
+    if isinstance(content, PostReferenceContent):
+        data = {"kind": "post_reference", "relation": content.relation}
+        if depth < 2:
+            data["post"] = _serialize_result(content.post, depth + 1)
+        else:
+            _add(data, "title", _clip(content.post.title, TITLE_LIMIT))
         return data
 
     data = {"kind": type(content).__name__}
-    if isinstance(content, MediaSource):
-        _add(data, "url", _media_url(content))
+    source = getattr(content, "source", None)
+    if isinstance(source, MediaSource):
+        _add(data, "url", _media_url(source))
     return data
+
+
+def _comment_extras(comment: Comment, depth: int) -> tuple[list[dict[str, Any]], int]:
+    extras: list[dict[str, Any]] = []
+    pictures = 0
+    for part in comment.contents:
+        if isinstance(part, (TextContent, MarkdownContent, StickerContent)):
+            continue
+        extras.append(_serialize_content(part, depth))
+        if isinstance(part, ImageContent):
+            pictures += 1
+    return extras, pictures
 
 
 def _serialize_comment(comment: Comment, depth: int = 0) -> dict[str, Any]:
     data: dict[str, Any] = {"author": _clip(comment.author, 100)}
-    _add(data, "text", _clip(comment.text, COMMENT_TEXT_LIMIT))
+    text = comment.text
+    if not text:
+        text = "\n".join(
+            part for part in (_content_text(part) for part in comment.contents) if part.strip()
+        )
+    _add(data, "text", _clip(text, COMMENT_TEXT_LIMIT))
+    extras, pictures = _comment_extras(comment, depth)
+    if extras:
+        data["contents"] = extras
+    if pictures:
+        data["picture_count"] = pictures
     _add(data, "timestamp", _integer(comment.timestamp))
     _add(data, "like_count", _integer(comment.like_count))
     _add(data, "location", _clip(comment.location, 100))
-    _add(data, "reply_to", _clip(comment.reply_to, 100))
+    _add(data, "reply_to", _clip(comment.reply_name, 100))
+    _add(data, "device", _clip(comment.device, 100))
     if comment.pinned:
         data["pinned"] = True
     if comment.author_liked:
         data["author_liked"] = True
-    if comment.pictures:
-        data["picture_count"] = len(comment.pictures)
     _add(data, "reply_count", _integer(comment.reply_count))
     if comment.replies and depth < REPLY_DEPTH:
         replies = [_serialize_comment(reply, depth + 1) for reply in comment.replies[:REPLY_LIMIT]]
@@ -399,13 +536,23 @@ def _sanitize_extra(extra: Any) -> Any:
     )
 
 
-def _serialize_result(result: ParseResult, depth: int = 0) -> dict[str, Any]:
+def _post_text(contents: list[Content] | None) -> str:
+    if not contents:
+        return ""
+    return "\n".join(
+        part for part in (_content_text(content) for content in contents) if part.strip()
+    )
+
+
+def _serialize_result(result: Post, depth: int = 0) -> dict[str, Any]:
     data: dict[str, Any] = {
         "platform": result.platform.name,
         "platform_name": result.platform.display_name,
     }
+    _add(data, "source_id", _clip(result.source_id, 300))
     _add(data, "url", result.url or "")
     _add(data, "title", _clip(result.title, TITLE_LIMIT))
+    _add(data, "summary", _clip(result.summary, TOP_TEXT_LIMIT))
 
     author = result.author
     if author is not None and author.name:
@@ -418,7 +565,12 @@ def _serialize_result(result: ParseResult, depth: int = 0) -> dict[str, Any]:
         data["author"] = author_data
 
     _add(data, "timestamp", _integer(result.timestamp))
-    _add(data, "text", _clip(result.text, TOP_TEXT_LIMIT))
+    _add(data, "updated_at", _integer(result.updated_at))
+    _add(data, "cover_url", _image_url(result.cover))
+
+    tags = [_clip(tag, 100) for tag in result.tags[:TAG_LIMIT] if tag.strip()]
+    if tags:
+        data["tags"] = tags
 
     extra = _sanitize_extra(result.extra)
     if extra:
@@ -426,11 +578,18 @@ def _serialize_result(result: ParseResult, depth: int = 0) -> dict[str, Any]:
 
     contents = result.contents
     if contents:
-        serialized = [_serialize_content(item) for item in contents[:CONTENT_LIMIT]]
+        text = _post_text(contents)
+        _add(data, "text", _clip(text, TOP_TEXT_LIMIT))
+        serialized = [
+            _serialize_content(item, depth) for item in contents[:CONTENT_LIMIT]
+        ]
         if serialized:
             data["contents"] = serialized
         if len(contents) > CONTENT_LIMIT:
             data["contents_omitted_count"] = len(contents) - CONTENT_LIMIT
+
+    _add(data, "duration", _integer(result.duration))
+    _add(data, "view_count", _integer(result.view_count))
 
     comments = result.comments
     if comments:
@@ -442,9 +601,21 @@ def _serialize_result(result: ParseResult, depth: int = 0) -> dict[str, Any]:
         if len(comments) > COMMENT_LIMIT:
             data["comments_omitted_count"] = len(comments) - COMMENT_LIMIT
     _add(data, "comment_count", _integer(result.comment_count))
+    _add(data, "like_count", _integer(result.like_count))
+    _add(data, "favorite_count", _integer(result.favorite_count))
+    _add(data, "share_count", _integer(result.share_count))
 
-    if result.repost is not None and depth < 2:
-        data["repost"] = _serialize_result(result.repost, depth + 1)
+    approximate = result.approximate_counts
+    if approximate:
+        labels: dict[str, str] = {}
+        for index, (key, value) in enumerate(approximate.items()):
+            if index >= 20:
+                break
+            label = _clip(value, 100)
+            if label:
+                labels[_clip(str(key), 100)] = label
+        if labels:
+            data["approximate_counts"] = labels
     return data
 
 
@@ -465,7 +636,7 @@ def _serialize_download_record(record: Any) -> dict[str, Any]:
 
 
 def serialize_parse_result(
-    result: ParseResult,
+    result: Post,
     *,
     download_report: "ParseDownloadReport | None" = None,
     notes: Iterable[str] = (),
@@ -546,6 +717,25 @@ def _shrink_string_list(data: dict[str, Any], key: str, limit: int) -> bool:
     return changed
 
 
+def _drop_post_references(data: dict[str, Any]) -> bool:
+    contents = data.get("contents")
+    if not isinstance(contents, list):
+        return False
+    kept = [
+        item
+        for item in contents
+        if not (isinstance(item, dict) and item.get("kind") == "post_reference")
+    ]
+    removed = len(contents) - len(kept)
+    if not removed:
+        return False
+    data["contents"] = kept
+    data["contents_omitted_count"] = (
+        _integer(data.get("contents_omitted_count")) or 0
+    ) + removed
+    return True
+
+
 def _strip_content_details(data: dict[str, Any]) -> bool:
     contents = data.get("contents")
     if not isinstance(contents, list):
@@ -558,7 +748,7 @@ def _strip_content_details(data: dict[str, Any]) -> bool:
             continue
         keep = {
             key: item[key]
-            for key in ("kind", "url", "title", "name")
+            for key in ("kind", "url", "title", "name", "relation")
             if key in item
         }
         if keep != item:
@@ -662,8 +852,9 @@ def format_parse_result(
 ) -> str:
     """Return bounded tool output wrapped as clearly untrusted data.
 
-    Shrinking order: extra metadata, overly long text, comments, repost,
-    content count, more text, per-content details, then a minimal fallback.
+    Shrinking order: extra metadata, overly long text, comments, post
+    references, trimmed content count, more text, per-content details, then a
+    minimal fallback.
     """
     max_chars = int(max_chars)
     if max_chars <= 0:
@@ -699,6 +890,7 @@ def format_parse_result(
 
     changed = _shrink_string_fields(data, _MODERATE_TEXT_LIMITS)
     changed = _shrink_string_list(data, "notes", 500) or changed
+    changed = _shrink_string_list(data, "tags", 100) or changed
     if changed and fits():
         return _render(data, prefix=prefix)
 
@@ -708,8 +900,8 @@ def format_parse_result(
         if fits():
             return _render(data, prefix=prefix)
 
-    if data.pop("repost", None) is not None:
-        omitted.append("repost")
+    if _drop_post_references(data):
+        omitted.append("post_references")
         sync_omitted()
         if fits():
             return _render(data, prefix=prefix)
@@ -730,6 +922,7 @@ def format_parse_result(
 
     changed = _shrink_string_fields(data, _STRONG_TEXT_LIMITS)
     changed = _shrink_string_list(data, "notes", 200) or changed
+    changed = _shrink_string_list(data, "tags", 60) or changed
     if changed and fits():
         return _render(data, prefix=prefix)
 

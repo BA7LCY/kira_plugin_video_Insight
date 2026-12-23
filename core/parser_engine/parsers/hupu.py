@@ -1,4 +1,4 @@
-"""Parse the main post of a public Hupu thread."""
+"""Search and parse public Hupu threads."""
 
 import json
 from hashlib import md5
@@ -15,10 +15,9 @@ from ..exception import ContentUnavailableError
 from ..models import (
     Author,
     Comment,
-    ParseResult,
+    ImageContent,
     Platform,
-    SendGroup,
-    TextContent,
+    Post,
     VideoContent,
 )
 from ..utils.article import article_contents
@@ -30,7 +29,7 @@ from ..utils.comments import (
 )
 from ..utils.media_files import generate_file_name
 from ..utils.url import is_trusted_https_url
-from ..utils.webpage import MOBILE_PAGE_HEADERS, fetch_public_page
+from ..utils.webpage import MOBILE_PAGE_HEADERS, fetch_public_page, read_page_body
 from .base import BaseParser, handle
 
 
@@ -38,6 +37,7 @@ class HupuParser(BaseParser):
     """Read the main post from the public thread page state."""
 
     platform: ClassVar[Platform] = Platform("hupu", "虎扑")
+    SEARCH_URL = "https://m.hupu.com/api/v2/search2"
     THREAD_ID = r"(?P<id>[1-9]\d{0,19})(?:_\d+)?(?:\.html)?"
     MEDIA_DOMAINS = ("hupu.com", "hoopchina.com.cn")
 
@@ -47,12 +47,105 @@ class HupuParser(BaseParser):
         self._resources.push_async_callback(self.downloader.close)
         self.ytdlp = YtDlpDownloader(config, proxy=self.proxy)
 
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[Post]:
+        """Search public Hupu threads through the mobile website.
+
+        Args:
+            keyword: Text to search for.
+            page: One-based page from the upstream search.
+            count: Requested batch size. Hupu returns its default page size.
+
+        Returns:
+            Public thread candidates in the order returned by Hupu.
+
+        Raises:
+            ContentUnavailableError: The search response failed or was invalid.
+        """
+        keyword = keyword.strip()
+        if not keyword or count <= 0:
+            return []
+        async with self.session.get(
+            self.SEARCH_URL,
+            params={
+                "keyword": keyword,
+                "puid": 0,
+                "type": "posts",
+                "topicId": 0,
+                "page": max(page, 1),
+            },
+            headers=MOBILE_PAGE_HEADERS,
+            allow_redirects=False,
+        ) as response:
+            if response.status != 200:
+                raise ContentUnavailableError("虎扑搜索暂不可用")
+            try:
+                payload = json.loads(await read_page_body(response))
+            except (ValueError, RecursionError) as exc:
+                raise ContentUnavailableError("虎扑搜索数据无效") from exc
+
+        match payload:
+            case {"status": "200" | 200, "data": {"result": None}}:
+                return []
+            case {"status": "200" | 200, "data": {"result": {"data": list(rows)}}}:
+                pass
+            case _:
+                raise ContentUnavailableError("虎扑搜索暂不可用")
+
+        results: dict[str, Post] = {}
+        for row in rows:
+            match row:
+                case {"id": int() | str() as post_id, "title": str(title)}:
+                    post_id = str(post_id)
+                case _:
+                    continue
+            if (
+                post_id in results
+                or not fullmatch(r"[1-9][0-9]{0,19}", post_id)
+                or row.get("display_type", "threads") != "threads"
+            ):
+                continue
+
+            title = (
+                BeautifulSoup(title, "html.parser").get_text()
+                if "<" in title
+                else unescape(title)
+            ).strip()
+            if not title:
+                continue
+
+            author = row.get("username")
+            forum = row.get("forum_name")
+            thumbnail = row.get("picture")
+            url = f"https://bbs.hupu.com/{post_id}.html"
+            results[post_id] = Post(
+                platform=self.platform,
+                contents=None,
+                source_id=post_id,
+                title=title,
+                url=url,
+                author=Author(author.strip())
+                if isinstance(author, str) and author.strip()
+                else None,
+                summary=forum.strip() if isinstance(forum, str) else "",
+                cover=ImageContent(
+                    self.downloader.download(
+                        thumbnail, default_suffix=".jpg", headers={"Referer": url}
+                    )
+                )
+                if isinstance(thumbnail, str)
+                and is_trusted_https_url(thumbnail, self.MEDIA_DOMAINS)
+                else None,
+            )
+        return list(results.values())
+
     @handle(
         "hupu.com/",
         rf"(?<![\w.@/-])https?://(?:bbs\.hupu\.com/|m\.hupu\.com/bbs(?:-share)?/){THREAD_ID}"
         r"(?=$|[\s?#<>\])，。！？])",
     )
-    async def _parse_thread(self, searched: Match[str]) -> ParseResult:
+    async def _parse_thread(self, searched: Match[str]) -> Post:
         """Extract the public main post, images and direct video attachments.
 
         Args:
@@ -79,6 +172,7 @@ class HupuParser(BaseParser):
         props = json.loads(state.string).get("props") or {}
         page_props = props.get("pageProps") or {}
         thread = (page_props.get("detail") or {}).get("thread") or {}
+        avatar_url = None
         mobile_video = {}
         if not thread:
             mobile = (page_props.get("threadData") or {}).get("data") or {}
@@ -89,7 +183,14 @@ class HupuParser(BaseParser):
                 raise ContentUnavailableError("虎扑主帖标识不一致")
             thread["status"] = basic.get("status")
             thread["visibleRange"] = mobile.get("visibleRange")
-            thread["author"] = {"puname": (info.get("t_author") or {}).get("username")}
+            mobile_author = info.get("t_author") or {}
+            thread["author"] = {
+                "puname": mobile_author.get("username"),
+                "header": mobile_author.get("header"),
+            }
+            match mobile.get("moduleConfigList"):
+                case {"user": {"moduleContent": {"header": str(header)}}}:
+                    avatar_url = comment_media_url(header, self.MEDIA_DOMAINS)
             mobile_video = mobile.get("video_info") or {}
         if (
             str(thread.get("tid")) != thread_id
@@ -108,7 +209,9 @@ class HupuParser(BaseParser):
         ):
             raise ContentUnavailableError("虎扑主帖不存在或无法公开访问")
         body = BeautifulSoup(thread.get("content") or "", "html.parser")
-        contents = article_contents(body, url, self.MEDIA_DOMAINS, self.downloader)
+        contents = article_contents(
+            body, url, self.MEDIA_DOMAINS, self.downloader, markdown=True
+        )
         videos = [
             (thread.get("video"), thread.get("videoCover")),
             (mobile_video.get("url"), mobile_video.get("cover"))
@@ -162,11 +265,23 @@ class HupuParser(BaseParser):
         if not contents:
             raise ContentUnavailableError("虎扑主帖未返回正文或可用媒体")
         title = unescape(thread.get("title") or "")
-        author = (thread.get("author") or {}).get("puname")
+        author_data = thread.get("author") or {}
+        author = None
+        if name := author_data.get("puname"):
+            avatar_url = avatar_url or comment_media_url(
+                author_data.get("header"), self.MEDIA_DOMAINS
+            )
+            author = Author(
+                name,
+                avatar=self.downloader.download(
+                    avatar_url, default_suffix=".jpg", headers={"Referer": final_url}
+                )
+                if avatar_url
+                else None,
+            )
         created = str(thread.get("createdAt") or "")
         comments = []
-        limit = self.cfg.rules.max_comments or 0
-        if limit > 0:
+        if self.cfg.collection.max_comments > 0:
             params = {"fid": "", "tid": thread_id, "order": "score", "page": "1"}
             query = "&".join(f"{key}={params[key]}" for key in sorted(params))
             signature = md5(
@@ -181,13 +296,13 @@ class HupuParser(BaseParser):
             )
             match payload:
                 case {"data": {"result": {"list": list(rows)}}}:
-                    for row in rows[:limit]:
+                    for row in rows:
                         match row:
                             case {"content": str(html), "userName": str(name)}:
-                                text, pictures = html_comment_content(
+                                contents = html_comment_content(
                                     html, url, self.MEDIA_DOMAINS, self.downloader
                                 )
-                                if not text and not pictures:
+                                if not contents:
                                     continue
                                 avatar = comment_media_url(
                                     row.get("userImg"), self.MEDIA_DOMAINS
@@ -195,8 +310,7 @@ class HupuParser(BaseParser):
                                 comments.append(
                                     Comment(
                                         author=name,
-                                        text=text,
-                                        pictures=pictures,
+                                        contents=contents,
                                         avatar=self.downloader.download(
                                             avatar, default_suffix=".jpg"
                                         )
@@ -211,24 +325,17 @@ class HupuParser(BaseParser):
                                         location=str(row.get("location") or ""),
                                     )
                                 )
-        return self.result(
+        return Post(
+            platform=self.platform,
+            source_id=thread_id,
             url=url,
             title=title,
-            author=Author(author) if author else None,
+            author=author,
             timestamp=(
                 int(created) // (1000 if len(created) > 10 else 1)
                 if created.isdecimal()
                 else None
             ),
-            text="\n".join(
-                item.text for item in contents if isinstance(item, TextContent)
-            ),
-            contents=contents,
+            contents=contents,  # type: ignore
             comments=comments,
-            send_groups=[
-                SendGroup(
-                    contents=[TextContent(title), *contents] if title else contents,
-                    render_card=False,
-                )
-            ],
         )

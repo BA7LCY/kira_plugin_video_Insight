@@ -299,7 +299,6 @@ def test_loads_through_real_plugin_manager(tmp_path, isolated_registry):
             assert saved["section_vision"]["gemini_max_mb"] == 100
             assert saved["section_vision"]["timeout_sec"] == 1800
             assert saved["section_search"]["result_limit"] == 9
-            assert saved["section_search"]["cards_per_row"] == 3
             assert saved["section_search"]["budget_sec"] == 45
             assert saved["section_cache"]["scope"] == "mentioned"
             assert saved["section_cache"]["max_file_mb"] == 20
@@ -310,12 +309,16 @@ def test_loads_through_real_plugin_manager(tmp_path, isolated_registry):
             assert "platform_settings" not in saved["section_parser"]
             assert saved["section_parser"]["disabled_platforms"] == [
                 "QQ空间",
+                "酷安",
+                "老福特",
                 "油管(Metube)",
             ]
             assert saved["section_parser"]["no_proxy_platforms"] == []
             assert saved["section_parser"]["proxy"] == ""
             assert saved["section_parser"]["max_duration_sec"] == 2700
             assert saved["section_parser"]["max_comments"] == 3
+            assert saved["section_parser"]["fetch_comment_replies"] is False
+            assert saved["section_parser"]["search_count"] == 18
             assert saved["section_parser"]["qq_video_send_timeout_sec"] == 180
             assert saved["section_parser"]["ttl_hours"] == 72
             assert saved["section_parser"]["dedupe_window_sec"] == 300

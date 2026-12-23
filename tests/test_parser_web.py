@@ -38,10 +38,9 @@ from video_insight_plugin.core.parser_engine.models import (
     LoginStatus,
     MediaSource,
     MediaUpdate,
-    ParseResult,
     Platform,
-    SearchResult,
-    SendGroup,
+    Post,
+    PostReferenceContent,
     StickerContent,
     TextContent,
     VideoContent,
@@ -50,8 +49,10 @@ from video_insight_plugin.core.parser_engine.platform_defaults import PLATFORM_D
 from video_insight_plugin.core.parser_web import (
     ParseJob,
     ParserWebController,
-    SearchThumbnail,
-    WebMedia,
+    PreviewFile,
+    SearchEntry,
+    WebAsset,
+    WebItem,
 )
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -76,13 +77,14 @@ class FakeService:
         self.enabled_calls: list[tuple[str, bool]] = []
         self.enabled_error: Exception | None = None
         self.search_calls: list[tuple[str, str, int, int]] = []
-        self.search_results: list[SearchResult] = []
+        self.search_results: list[Post] = []
         self.search_error: Exception | None = None
         self.thumbnail_update: MediaUpdate | None = None
         self.thumbnail_error: Exception | None = None
-        self.thumbnail_calls: list[tuple[SearchResult, float | None]] = []
+        self.thumbnail_calls: list[tuple[tuple[object, ...], float | None]] = []
         self.parse_calls: list[tuple[str, str | None]] = []
-        self.parse_result: ParseResult | None = None
+        self.parse_search_calls: list[Post] = []
+        self.parse_result: Post | None = None
         self.parse_error: Exception | None = None
         self.parse_gate: asyncio.Event | None = None
         self.media_updates: dict[object, MediaUpdate] = {}
@@ -96,7 +98,7 @@ class FakeService:
     def enabled_platforms(self) -> list[Platform]:
         return list(self.enabled)
 
-    def searchable_platform_objects(self) -> list[Platform]:
+    def searchable_platforms(self) -> list[Platform]:
         return list(self.searchable)
 
     def find_login_platforms(self) -> list[Platform]:
@@ -123,24 +125,23 @@ class FakeService:
 
     async def search(
         self, platform: str, keyword: str, *, page: int = 1, count: int = 10
-    ) -> list[SearchResult]:
+    ) -> list[Post]:
         self.search_calls.append((platform, keyword, page, count))
         if self.search_error is not None:
             raise self.search_error
         return list(self.search_results)
 
-    async def load_search_thumbnail(
-        self, result: SearchResult, *, timeout: float | None = None
-    ) -> MediaUpdate | None:
-        self.thumbnail_calls.append((result, timeout))
-        if self.thumbnail_error is not None:
-            raise self.thumbnail_error
-        return self.thumbnail_update
-
     async def parse_url(
         self, text: str, *, platform_name: str | None = None
-    ) -> ParseResult:
+    ) -> Post:
         self.parse_calls.append((text, platform_name))
+        return await self._parse_result()
+
+    async def parse_search_result(self, candidate: Post) -> Post:
+        self.parse_search_calls.append(candidate)
+        return await self._parse_result()
+
+    async def _parse_result(self) -> Post:
         if self.parse_gate is not None:
             await self.parse_gate.wait()
         if self.parse_error is not None:
@@ -148,17 +149,15 @@ class FakeService:
         assert self.parse_result is not None
         return self.parse_result
 
-    async def load_media(
-        self,
-        result: ParseResult,
-        *,
-        sources=None,
-        timeout: float | None = None,
-    ):
-        if isinstance(sources, dict) or sources is not None:
-            selected = list(sources)
-        else:
-            selected = list(result.iter_media_sources())
+    async def load_media(self, *, sources, timeout: float | None = None):
+        selected = list(sources)
+        if timeout is not None:
+            self.thumbnail_calls.append((tuple(selected), timeout))
+            if self.thumbnail_error is not None:
+                raise self.thumbnail_error
+            if self.thumbnail_update is not None:
+                yield self.thumbnail_update
+            return
         self.media_calls.append(selected)
         self.media_timeouts.append(timeout)
         if self.media_raise is not None:
@@ -197,6 +196,7 @@ def _make_config(tmp_path: Path, **kwargs) -> PluginConfig:
 
 
 def _controller(tmp_path: Path, **config_kwargs):
+    _ensure_parser_classes()
     service = FakeService()
     config = _make_config(tmp_path, **config_kwargs)
     logger = _logger()
@@ -213,6 +213,14 @@ def _source(base: Path, name: str) -> MediaSource:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"origin")
     return MediaSource.from_path(path)
+
+
+async def _unloaded_media() -> Path:
+    raise AssertionError("测试不应触发远程媒体加载")
+
+
+def _remote(url: str, filename: str = "") -> MediaSource:
+    return MediaSource.from_url(url, _unloaded_media, filename=filename)
 
 
 def _update(
@@ -241,8 +249,9 @@ def test_platforms_list_enabled_and_management_catalog(tmp_path):
 
     everything = controller.platforms(include_disabled=True)
     assert [item["name"] for item in everything] == list(PLATFORM_DEFAULTS)
-    assert len(everything) == 36
+    assert len(everything) == 38
     by_name = {item["name"]: item for item in everything}
+    assert {"shipinhao", "wechat_article"} <= set(by_name)
     assert by_name["bilibili"]["enabled"] is True
     assert by_name["bilibili"]["can_configure"] is True
     assert by_name["bilibili"]["can_configure_cookies"] is True
@@ -338,38 +347,85 @@ def test_save_platform_config_reports_persistence_failures(tmp_path):
     assert logger.warning.call_count == 2
 
 
-def test_search_paginates_and_assigns_server_thumbnail_ids(tmp_path):
+def test_search_paginates_and_assigns_candidate_ids(tmp_path):
     async def scenario():
         controller, service, _config, logger = _controller(tmp_path)
-        server_cover = SearchResult(
-            platform="bilibili",
-            item_id="BV1",
+        server_cover = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BV1",
             title="带封面",
+            summary="候选简介",
             url="https://www.bilibili.com/video/BV1",
-            thumbnail="https://i0.hdslb.com/cover.jpg",
-            thumbnail_via_server=True,
+            author=Author(
+                name="UP主",
+                description="作者简介",
+                avatar=_remote("https://i0.hdslb.com/avatar.jpg"),
+                source_id="uid-1",
+                profile_url="https://space.example.com/uid-1",
+            ),
+            cover=ImageContent(source=_remote("https://i0.hdslb.com/cover.jpg")),
+            tags=("猫", "测试"),
+            duration=83,
+            view_count=1234,
+            comment_count=12,
+            like_count=34,
+            approximate_counts={"like_count": "1.2万", "view_count": "999"},
+            timestamp=1_700_000_000,
+            updated_at=1_700_000_100,
         )
-        direct_cover = SearchResult(
-            platform="bilibili",
-            item_id="BV2",
+        direct_cover = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BV2",
             title="直链封面",
             url="https://www.bilibili.com/video/BV2",
-            thumbnail="https://example.com/cover.jpg",
+            cover=ImageContent(source=_remote("https://example.com/cover.jpg")),
         )
         service.search_results = [server_cover, direct_cover]
 
         items = await controller.search(
             {"platform": "bilibili", "keyword": "  猫  ", "page": 2}
         )
-        assert service.search_calls == [("bilibili", "猫", 2, 12)]
+        assert service.search_calls == [("bilibili", "猫", 2, 18)]
         assert len(items) == 2
-        assert items[0]["thumbnail"] == ""
-        assert items[0]["thumbnail_id"]
-        assert "thumbnail_via_server" not in items[0]
-        assert items[1]["thumbnail"] == "https://example.com/cover.jpg"
-        assert "thumbnail_id" not in items[1]
-        cached = controller._search_thumbnails[items[0]["thumbnail_id"]]
-        assert cached.result == server_cover
+        first = items[0]
+        assert first["candidate_id"]
+        assert first["platform"] == {"name": "bilibili", "display_name": "B站"}
+        assert first["source_id"] == "BV1"
+        assert first["title"] == "带封面"
+        assert first["summary"] == "候选简介"
+        assert first["url"] == "https://www.bilibili.com/video/BV1"
+        assert first["cover"] == {
+            "url": "https://i0.hdslb.com/cover.jpg",
+            "filename": None,
+        }
+        assert first["author"] == {
+            "name": "UP主",
+            "description": "作者简介",
+            "avatar": {"url": "https://i0.hdslb.com/avatar.jpg", "filename": None},
+            "source_id": "uid-1",
+            "profile_url": "https://space.example.com/uid-1",
+        }
+        assert first["tags"] == ["猫", "测试"]
+        assert first["duration"] == 83
+        assert first["timestamp"] == 1_700_000_000
+        assert first["updated_at"] == 1_700_000_100
+        assert first["view_count"] == 1234
+        assert first["comment_count"] == 12
+        assert first["like_count"] == 34
+        assert first["favorite_count"] is None
+        assert first["share_count"] is None
+        assert first["approximate_counts"] == {"like_count": "1.2万"}
+        cached = controller._search_candidates[first["candidate_id"]]
+        assert cached.post is server_cover
+        assert cached.expires > monotonic()
+        second = items[1]
+        assert second["candidate_id"] != first["candidate_id"]
+        assert second["cover"] == {
+            "url": "https://example.com/cover.jpg",
+            "filename": None,
+        }
+        assert second["author"] is None
+        assert controller._search_candidates[second["candidate_id"]].post is direct_cover
 
         invalid_payloads = [
             None,
@@ -403,40 +459,61 @@ def test_search_paginates_and_assigns_server_thumbnail_ids(tmp_path):
 def test_search_thumbnail_publishes_image_and_reports_failures(tmp_path):
     async def scenario():
         controller, service, config, logger = _controller(tmp_path)
-        result = SearchResult(
-            platform="bilibili",
-            item_id="BV1",
+        result = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BV1",
             title="带封面",
             url="https://www.bilibili.com/video/BV1",
-            thumbnail="https://i0.hdslb.com/cover.jpg",
-            thumbnail_via_server=True,
+            cover=ImageContent(source=_remote("https://i0.hdslb.com/cover.jpg")),
+            author=Author(
+                name="作者",
+                avatar=_remote("https://i0.hdslb.com/avatar.jpg"),
+            ),
         )
         service.search_results = [result]
         items = await controller.search({"platform": "bilibili", "keyword": "猫"})
-        thumbnail_id = items[0]["thumbnail_id"]
+        candidate_id = items[0]["candidate_id"]
 
-        source = _source(tmp_path / "origins", "thumb.jpg")
-        service.thumbnail_update = _update(config, source, "thumb.imgx", PNG_BYTES)
-        published = await controller.search_thumbnail(thumbnail_id)
+        source = result.cover.source
+        avatar_source = result.author.avatar
+        update = _update(config, source, "thumb.imgx", PNG_BYTES)
+        service.thumbnail_update = update
+        published = await controller.search_thumbnail(candidate_id)
         assert published["status"] == "ready"
         assert published["preview_status"] == "ready"
         assert published["url"].startswith(ParserWebController.PREVIEW_ROUTE_PREFIX)
-        assert service.thumbnail_calls == [(result, 5)]
+        assert service.thumbnail_calls == [((source,), 5)]
         token = published["url"].rsplit("/", 1)[-1]
         resolved = controller.resolve_preview(token)
         assert resolved is not None
-        assert resolved[0] == service.thumbnail_update.path.resolve()
+        assert resolved[0] == update.path.resolve()
         assert resolved[1] == "image/png"
+
+        avatar_update = _update(config, avatar_source, "avatar.imgx", PNG_BYTES)
+        service.thumbnail_update = avatar_update
+        published_avatar = await controller.search_thumbnail(candidate_id, "avatar")
+        assert published_avatar["preview_status"] == "ready"
+        assert service.thumbnail_calls[-1] == ((avatar_source,), 5)
+        avatar_token = published_avatar["url"].rsplit("/", 1)[-1]
+        resolved_avatar = controller.resolve_preview(avatar_token)
+        assert resolved_avatar is not None
+        assert resolved_avatar[0] == avatar_update.path.resolve()
+        assert resolved_avatar[1] == "image/png"
+
+        with pytest.raises(ParserWebError) as excinfo:
+            await controller.search_thumbnail(candidate_id, "banner")
+        assert excinfo.value.code == "invalidInput"
+        assert excinfo.value.status_code == 400
 
         service.thumbnail_update = None
         with pytest.raises(ParserWebError) as excinfo:
-            await controller.search_thumbnail(thumbnail_id)
+            await controller.search_thumbnail(candidate_id)
         assert excinfo.value.code == "mediaUnavailable"
         assert excinfo.value.status_code == 404
 
         service.thumbnail_error = RuntimeError("download failed")
         with pytest.raises(ParserWebError) as excinfo:
-            await controller.search_thumbnail(thumbnail_id)
+            await controller.search_thumbnail(candidate_id)
         assert excinfo.value.code == "mediaUnavailable"
         assert logger.debug.call_count == 1
 
@@ -445,12 +522,25 @@ def test_search_thumbnail_publishes_image_and_reports_failures(tmp_path):
         assert excinfo.value.code == "expiredResult"
         assert excinfo.value.status_code == 404
 
-        controller._search_thumbnails[thumbnail_id] = SearchThumbnail(
+        controller._search_candidates[candidate_id] = SearchEntry(
             result, monotonic() - 1
         )
         with pytest.raises(ParserWebError) as excinfo:
-            await controller.search_thumbnail(thumbnail_id)
+            await controller.search_thumbnail(candidate_id)
         assert excinfo.value.code == "expiredResult"
+
+        no_cover = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BV3",
+            title="无封面",
+            url="https://www.bilibili.com/video/BV3",
+        )
+        service.search_results = [no_cover]
+        items = await controller.search({"platform": "bilibili", "keyword": "空"})
+        with pytest.raises(ParserWebError) as excinfo:
+            await controller.search_thumbnail(items[0]["candidate_id"])
+        assert excinfo.value.code == "expiredResult"
+        assert excinfo.value.status_code == 404
 
     asyncio.run(scenario())
 
@@ -487,60 +577,84 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
 
         comment = Comment(
             author="评论者",
-            text="评论",
+            avatar=comment_avatar,
+            contents=(
+                TextContent("评论正文"),
+                StickerContent(source=sticker, alt="[笑]", block=True),
+                ImageContent(source=comment_picture),
+            ),
             timestamp=1_700_000_000,
             like_count=5,
-            avatar=comment_avatar,
-            pictures=(comment_picture,),
-            body=(
-                TextContent("回复正文"),
-                StickerContent(source=sticker, fallback_text="[笑]"),
-            ),
-            replies=(Comment(author="回复者", text="回复"),),
+            source_id="c1",
+            reply_id="r0",
+            reply_name="楼主",
+            replies=(Comment(author="回复者", contents=(TextContent("回复"),)),),
             reply_count=1,
             location="北京",
-            reply_to="楼主",
             pinned=True,
             author_liked=True,
         )
-        repost = ParseResult(
+        repost = Post(
             platform=Platform("bilibili", "B站"),
+            source_id="RP1",
             title="转发",
+            url="https://example.com/repost",
             contents=[TextContent("转发正文")],
         )
-        result = ParseResult(
+        result = Post(
             platform=Platform("bilibili", "B站"),
-            author=Author(name="作者", avatar=avatar),
-            title="标题",
-            text="摘要",
-            timestamp=1_700_000_100,
+            source_id="BV1",
             url="https://example.com/video",
+            title="标题",
+            summary="摘要",
+            author=Author(
+                name="作者",
+                avatar=avatar,
+                source_id="uid-1",
+                profile_url="https://space.example.com/uid-1",
+            ),
+            timestamp=1_700_000_100,
+            updated_at=1_700_000_200,
+            tags=("测试", "视频"),
+            cover=ImageContent(source=image, alt="帖封面"),
             contents=[
                 TextContent("正文"),
-                ImageContent(source=image, dimensions=(640, 480), alt="图片说明"),
+                ImageContent(
+                    source=image,
+                    dimensions=(640, 480),
+                    alt="图片说明",
+                    description="图片描述",
+                ),
                 VideoContent(
                     source=video,
                     cover=cover,
                     duration=12.5,
                     title="视频标题",
                     dimensions=(1280, 720),
+                    description="视频简介",
                 ),
                 AudioContent(
                     source=audio,
                     duration=3.0,
                     title="音频标题",
-                    artists="歌手",
-                    album="专辑",
+                    description="音频简介",
+                    transcript="转录文本",
                 ),
                 LinkContent(
                     url="https://example.com",
                     title="链接",
+                    description="链接说明",
                     preview=preview,
                 ),
+                PostReferenceContent(post=repost, relation="repost"),
             ],
-            repost=repost,
             comments=[comment],
             comment_count=1,
+            view_count=1234,
+            like_count=56,
+            favorite_count=7,
+            share_count=8,
+            approximate_counts={"like_count": "1.2万", "view_count": "999"},
         )
         service.parse_result = result
 
@@ -570,7 +684,7 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
             sticker.origin,
         }
         assert service.media_timeouts == [None]
-        assert len(media) == 11
+        assert len(media) == 13
         assert [item["kind"] for item in media] == [
             "image",
             "text",
@@ -579,23 +693,57 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
             "video",
             "audio",
             "image",
+            "link",
             "text",
+            "post_reference",
             "image",
             "image",
             "image",
         ]
-        assert serialized["items"] == [1, 2, 4, 5, 6]
+        assert serialized["items"] == [1, 2, 4, 5, 7, 9]
 
+        assert set(serialized) == {
+            "platform",
+            "source_id",
+            "author",
+            "title",
+            "timestamp",
+            "updated_at",
+            "tags",
+            "url",
+            "cover",
+            "items",
+            "comments",
+            "comment_count",
+            "view_count",
+            "like_count",
+            "favorite_count",
+            "share_count",
+            "approximate_counts",
+        }
         assert serialized["platform"] == {
             "name": "bilibili",
             "display_name": "B站",
         }
-        assert serialized["author"]["name"] == "作者"
+        assert serialized["source_id"] == "BV1"
+        assert serialized["author"] == {
+            "name": "作者",
+            "avatar": 0,
+            "source_id": "uid-1",
+            "profile_url": "https://space.example.com/uid-1",
+        }
         assert serialized["title"] == "标题"
-        assert serialized["text"] == "摘要"
         assert serialized["timestamp"] == 1_700_000_100
+        assert serialized["updated_at"] == 1_700_000_200
+        assert serialized["tags"] == ["测试", "视频"]
         assert serialized["url"] == "https://example.com/video"
+        assert serialized["cover"] == 2
         assert serialized["comment_count"] == 1
+        assert serialized["view_count"] == 1234
+        assert serialized["like_count"] == 56
+        assert serialized["favorite_count"] == 7
+        assert serialized["share_count"] == 8
+        assert serialized["approximate_counts"] == {"like_count": "1.2万"}
 
         item_indexes = serialized["items"]
         assert [media[index]["kind"] for index in item_indexes] == [
@@ -603,7 +751,8 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
             "image",
             "video",
             "audio",
-            "image",
+            "link",
+            "post_reference",
         ]
         text_item = media[item_indexes[0]]
         assert text_item["text"] == "正文"
@@ -612,6 +761,7 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
 
         image_item = media[item_indexes[1]]
         assert image_item["alt"] == "图片说明"
+        assert image_item["description"] == "图片描述"
         assert image_item["width"] == 640
         assert image_item["height"] == 480
         assert image_item["name"] == "photo.imgx"
@@ -621,8 +771,10 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
 
         video_item = media[item_indexes[2]]
         assert video_item["title"] == "视频标题"
+        assert video_item["description"] == "视频简介"
         assert video_item["duration"] == 12.5
         assert video_item["width"] == 1280
+        assert video_item["height"] == 720
         assert video_item["name"] == "clip.mp4"
         assert video_item["size_bytes"] == len(VIDEO_BYTES)
         assert video_item["preview_status"] == "ready"
@@ -634,17 +786,23 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
 
         audio_item = media[item_indexes[3]]
         assert audio_item["title"] == "音频标题"
+        assert audio_item["description"] == "音频简介"
+        assert audio_item["transcript"] == "转录文本"
         assert audio_item["duration"] == 3.0
-        assert audio_item["artists"] == "歌手"
-        assert audio_item["album"] == "专辑"
         assert audio_item["name"] == "voice.mp3"
         assert audio_item["preview_status"] == "ready"
 
-        link_image = media[item_indexes[4]]
-        assert link_image["text"] == "链接\nhttps://example.com"
-        assert link_image["name"] == "preview.webp"
-        assert link_image["status"] == "ready"
-        assert link_image["preview_status"] == "ready"
+        link_item = media[item_indexes[4]]
+        assert link_item["title"] == "链接"
+        assert link_item["link_url"] == "https://example.com"
+        assert link_item["description"] == "链接说明"
+        assert link_item["status"] == "ready"
+        assert link_item["preview_status"] == "unavailable"
+        link_preview = media[link_item["cover"]]
+        assert link_preview["kind"] == "image"
+        assert link_preview["name"] == "preview.webp"
+        assert link_preview["status"] == "ready"
+        assert link_preview["preview_status"] == "ready"
 
         author_avatar = media[serialized["author"]["avatar"]]
         assert author_avatar["kind"] == "image"
@@ -652,30 +810,39 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
 
         comment_payload = serialized["comments"][0]
         assert comment_payload["author"] == "评论者"
-        assert comment_payload["text"] == "评论"
         assert comment_payload["timestamp"] == 1_700_000_000
         assert "timestamp_display" in comment_payload
         assert comment_payload["like_count"] == 5
         assert comment_payload["reply_count"] == 1
+        assert comment_payload["source_id"] == "c1"
+        assert comment_payload["reply_id"] == "r0"
+        assert comment_payload["reply_name"] == "楼主"
         assert comment_payload["location"] == "北京"
         assert comment_payload["device"] == ""
-        assert comment_payload["reply_to"] == "楼主"
         assert comment_payload["pinned"] is True
         assert comment_payload["author_liked"] is True
         assert media[comment_payload["avatar"]]["status"] == "ready"
-        assert len(comment_payload["pictures"]) == 1
-        assert media[comment_payload["pictures"][0]]["status"] == "ready"
-        assert comment_payload["body"][0] == {"text": "回复正文"}
-        sticker_body = comment_payload["body"][1]
-        assert sticker_body["text"] == "[笑]"
-        assert sticker_body["layout"] is None
-        assert media[sticker_body["image"]]["kind"] == "image"
-        assert media[sticker_body["image"]]["status"] == "ready"
+        assert comment_payload["contents"][0] == {"text": "评论正文"}
+        sticker_content = comment_payload["contents"][1]
+        assert sticker_content["text"] == "[笑]"
+        assert sticker_content["layout"] == "block"
+        assert media[sticker_content["media"]]["kind"] == "image"
+        assert media[sticker_content["media"]]["status"] == "ready"
+        picture_content = comment_payload["contents"][2]
+        assert picture_content["media"] == 11
+        assert media[picture_content["media"]]["kind"] == "image"
+        assert media[picture_content["media"]]["status"] == "ready"
         assert comment_payload["replies"][0]["author"] == "回复者"
-        assert comment_payload["replies"][0]["body"] == []
+        assert comment_payload["replies"][0]["contents"] == [{"text": "回复"}]
+        assert comment_payload["replies"][0]["avatar"] is None
 
-        repost_payload = serialized["repost"]
+        repost_item = media[item_indexes[5]]
+        assert repost_item["relation"] == "repost"
+        repost_payload = repost_item["post"]
         assert repost_payload["title"] == "转发"
+        assert repost_payload["source_id"] == "RP1"
+        assert repost_payload["author"] is None
+        assert repost_payload["cover"] is None
         assert [media[index]["text"] for index in repost_payload["items"]] == [
             "转发正文"
         ]
@@ -727,14 +894,14 @@ def test_parse_job_reports_individual_media_failures(tmp_path):
                 size_bytes=document_file.stat().st_size,
             ),
         }
-        service.parse_result = ParseResult(
+        service.parse_result = Post(
             platform=Platform("bilibili", "B站"),
             contents=[
                 ImageContent(source=limit),
                 ImageContent(source=missing),
                 ImageContent(source=outside),
                 ImageContent(source=vector),
-                FileContent(source=document, name="manual.pdf"),
+                FileContent(source=document),
             ],
         )
         job_id = (await controller.parse({"text": "https://example.com"}))["id"]
@@ -777,97 +944,90 @@ def test_parse_job_reports_individual_media_failures(tmp_path):
     asyncio.run(scenario())
 
 
-def test_parse_job_uses_combined_video_for_live_photos(tmp_path):
+def test_parse_job_serializes_live_photo_preview_and_video(tmp_path):
     async def scenario():
         controller, service, config, _log = _controller(tmp_path)
         origins = tmp_path / "origins"
         preview = _source(origins, "preview.png")
         clip = _source(origins, "clip.mp4")
-        combined_source = _source(origins, "combined.mp4")
         live_photo = LivePhotoContent(
             source=clip,
             preview=ImageContent(source=preview, alt="实况照片"),
-        )
-        combined_video = VideoContent(
-            source=combined_source,
             duration=6.0,
-            title="实况合成",
         )
-        result = ParseResult(
+        service.parse_result = Post(
             platform=Platform("bilibili", "B站"),
             contents=[live_photo],
-            send_groups=[
-                SendGroup(contents=[live_photo], combined_video=combined_video)
-            ],
         )
-        service.parse_result = result
         service.media_updates = {
-            combined_source: _update(
-                config, combined_source, "combined.mp4", VIDEO_BYTES
-            )
+            preview.origin: _update(config, preview, "preview.png", PNG_BYTES),
+            clip.origin: _update(config, clip, "clip.mp4", VIDEO_BYTES),
         }
         job_id = (await controller.parse({"text": "https://example.com"}))["id"]
         await controller.jobs[job_id].task
         payload = controller.result(job_id)
         assert payload["status"] == "done"
-        assert service.media_calls == [[combined_video]]
-        assert service.media_timeouts == [90.0]
+        assert service.media_calls == [[preview.origin, clip.origin]]
+        assert service.media_timeouts == [None]
         serialized = payload["result"]
-        assert serialized["items"] == [0]
-        video_item = payload["media"][0]
+        assert serialized["items"] == [1]
+        assert serialized["cover"] is None
+        preview_item = payload["media"][0]
+        assert preview_item["kind"] == "image"
+        assert preview_item["alt"] == "实况照片"
+        assert preview_item["status"] == "ready"
+        assert preview_item["preview_status"] == "ready"
+        video_item = payload["media"][1]
         assert video_item["kind"] == "video"
-        assert video_item["title"] == "实况合成"
         assert video_item["duration"] == 6.0
         assert video_item["status"] == "ready"
         assert video_item["preview_status"] == "ready"
         assert video_item["url"].startswith(ParserWebController.PREVIEW_ROUTE_PREFIX)
-        assert video_item["cover"] is None
-        assert not any(item["kind"] == "image" for item in payload["media"])
+        assert video_item["cover"] == 0
+        assert video_item["alt"] is None
 
     asyncio.run(scenario())
 
 
-def test_parse_job_keeps_live_photo_when_combined_video_fails(tmp_path):
+def test_parse_job_keeps_live_photo_video_when_preview_fails(tmp_path):
     async def scenario():
         controller, service, config, _log = _controller(tmp_path)
         origins = tmp_path / "origins"
         preview = _source(origins, "preview.png")
         clip = _source(origins, "clip.mp4")
-        combined_source = _source(origins, "combined.mp4")
         live_photo = LivePhotoContent(
             source=clip,
             preview=ImageContent(source=preview, alt="实况照片"),
         )
-        combined_video = VideoContent(source=combined_source)
-        result = ParseResult(
+        service.parse_result = Post(
             platform=Platform("bilibili", "B站"),
             contents=[live_photo],
-            send_groups=[
-                SendGroup(contents=[live_photo], combined_video=combined_video)
-            ],
         )
-        service.parse_result = result
         service.media_updates = {
-            combined_source: MediaUpdate(source=combined_source),
+            preview.origin: MediaUpdate(
+                source=preview.origin, error=DownloadException("missing preview")
+            ),
             clip.origin: _update(config, clip, "clip.mp4", VIDEO_BYTES),
-            preview.origin: _update(config, preview, "preview.png", PNG_BYTES),
         }
         job_id = (await controller.parse({"text": "https://example.com"}))["id"]
         await controller.jobs[job_id].task
         payload = controller.result(job_id)
         assert payload["status"] == "done"
-        assert len(service.media_calls) == 2
-        assert service.media_calls[0] == [combined_video]
-        assert set(service.media_calls[1]) == {clip.origin, preview.origin}
+        assert service.media_calls == [[preview.origin, clip.origin]]
+        assert service.media_timeouts == [None]
         serialized = payload["result"]
-        video_item = payload["media"][serialized["items"][0]]
+        assert serialized["items"] == [1]
+        assert serialized["cover"] is None
+        cover = payload["media"][0]
+        assert cover["kind"] == "image"
+        assert cover["alt"] == "实况照片"
+        assert cover["status"] == "failed"
+        assert cover["error"] == "mediaUnavailable"
+        video_item = payload["media"][1]
         assert video_item["kind"] == "video"
         assert video_item["status"] == "ready"
         assert video_item["preview_status"] == "ready"
-        cover = payload["media"][video_item["cover"]]
-        assert cover["kind"] == "image"
-        assert cover["alt"] == "实况照片"
-        assert cover["status"] == "ready"
+        assert video_item["cover"] == 0
 
     asyncio.run(scenario())
 
@@ -879,7 +1039,7 @@ def test_parse_job_marks_pending_media_when_download_limit_aborts(tmp_path):
         first = _source(origins, "first.png")
         second = _source(origins, "second.png")
         service.media_raise = SizeLimitException()
-        service.parse_result = ParseResult(
+        service.parse_result = Post(
             platform=Platform("bilibili", "B站"),
             contents=[ImageContent(source=first), ImageContent(source=second)],
         )
@@ -933,8 +1093,8 @@ def test_parse_job_maps_errors_to_codes(tmp_path):
 
 def test_parse_validates_input_limits_running_jobs_and_closes_jobs(tmp_path):
     async def scenario():
-        controller, service, _config, _log = _controller(tmp_path)
-        service.parse_result = ParseResult(platform=Platform("bilibili", "B站"))
+        controller, service, config, _log = _controller(tmp_path)
+        service.parse_result = Post(platform=Platform("bilibili", "B站"))
 
         for payload in (
             None,
@@ -988,11 +1148,72 @@ def test_parse_validates_input_limits_running_jobs_and_closes_jobs(tmp_path):
         await asyncio.sleep(0)
         task = controller.jobs[pending].task
         assert task is not None
+        cached_post = Post(platform=Platform("bilibili", "B站"))
+        preview_file = config.temp_dir / "cached.png"
+        preview_file.write_bytes(PNG_BYTES)
+        controller._search_candidates["cached"] = SearchEntry(
+            post=cached_post, expires=monotonic() + 30
+        )
+        controller._preview_files["cached"] = PreviewFile(
+            path=preview_file, mime="image/png", expires=monotonic() + 30
+        )
         await controller.close()
         assert controller.jobs == {}
-        assert controller._search_thumbnails == {}
+        assert controller._search_candidates == {}
         assert controller._preview_files == {}
         assert task.cancelled()
+
+    asyncio.run(scenario())
+
+
+def test_parse_uses_candidate_id_and_falls_back_when_missing(tmp_path):
+    async def scenario():
+        controller, service, _config, _log = _controller(tmp_path)
+        candidate = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BV1candidate",
+            url="https://www.bilibili.com/video/BV1candidate",
+            title="搜索候选视频",
+            cover=ImageContent(source=_remote("https://i0.hdslb.com/candidate.jpg")),
+        )
+        service.search_results = [candidate]
+        items = await controller.search({"platform": "bilibili", "keyword": "猫"})
+        candidate_id = items[0]["candidate_id"]
+        parsed = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BV1candidate",
+            title="解析后的视频",
+            contents=[TextContent(text="解析正文")],
+        )
+        service.parse_result = parsed
+        job_id = (await controller.parse(
+            {"text": "候选 1", "candidate_id": candidate_id}
+        ))["id"]
+        await controller.jobs[job_id].task
+        payload = controller.result(job_id)
+        assert payload["status"] == "done"
+        assert payload["result"]["title"] == "解析后的视频"
+        assert service.parse_search_calls == [candidate]
+        assert service.parse_calls == []
+
+        for invalid in (123, True, []):
+            with pytest.raises(ParserWebError) as excinfo:
+                await controller.parse({"text": "候选 1", "candidate_id": invalid})
+            assert excinfo.value.code == "invalidInput"
+
+        service.parse_result = Post(
+            platform=Platform("bilibili", "B站"), title="回退解析"
+        )
+        controller._search_candidates[candidate_id] = SearchEntry(
+            post=candidate, expires=monotonic() - 1
+        )
+        fallback_id = (await controller.parse(
+            {"text": "候选 1", "candidate_id": candidate_id}
+        ))["id"]
+        await controller.jobs[fallback_id].task
+        assert controller.result(fallback_id)["status"] == "done"
+        assert service.parse_calls == [("候选 1", None)]
+        assert service.parse_search_calls == [candidate]
 
     asyncio.run(scenario())
 
@@ -1100,20 +1321,21 @@ def test_check_login_and_stream_events(tmp_path):
     asyncio.run(scenario())
 
 
-def test_publish_media_only_previews_safe_temp_files(tmp_path):
+def test_publish_asset_only_previews_safe_temp_files(tmp_path):
     async def scenario():
         controller, _service, config, logger = _controller(tmp_path)
         origins = tmp_path / "origins"
 
         png_path = config.temp_dir / "photo.imgx"
         png_path.write_bytes(PNG_BYTES)
-        image = WebMedia("image", _source(origins, "photo.imgx"))
-        await controller._publish_media(image, png_path, len(PNG_BYTES))
-        assert image.status == "ready"
+        image_asset = WebAsset(_source(origins, "photo.imgx"))
+        image = WebItem("image", asset=image_asset)
+        await controller._publish_asset(image_asset, [image], png_path, len(PNG_BYTES))
+        assert image_asset.status == "ready"
         assert image.preview_status == "ready"
         assert image.preview_url is not None
         assert image.preview_url.startswith(ParserWebController.PREVIEW_ROUTE_PREFIX)
-        assert image.size_bytes == len(PNG_BYTES)
+        assert image_asset.size_bytes == len(PNG_BYTES)
         token = image.preview_url.rsplit("/", 1)[-1]
         resolved = controller.resolve_preview(token)
         assert resolved is not None
@@ -1121,27 +1343,31 @@ def test_publish_media_only_previews_safe_temp_files(tmp_path):
 
         outside = tmp_path / "outside.png"
         outside.write_bytes(PNG_BYTES)
-        rejected = WebMedia("image", _source(origins, "outside.png"))
-        await controller._publish_media(rejected, outside, len(PNG_BYTES))
-        assert rejected.status == "failed"
-        assert rejected.error == "mediaUnavailable"
+        rejected_asset = WebAsset(_source(origins, "outside.png"))
+        rejected = WebItem("image", asset=rejected_asset)
+        await controller._publish_asset(rejected_asset, [rejected], outside, len(PNG_BYTES))
+        assert rejected_asset.status == "failed"
+        assert rejected_asset.error == "mediaUnavailable"
         assert rejected.preview_url is None
+        assert rejected.preview_status == "failed"
         assert logger.warning.call_count == 1
 
         svg_path = config.temp_dir / "vector.svg"
         svg_path.write_text(
             "<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8"
         )
-        svg = WebMedia("image", _source(origins, "vector.svg"))
-        await controller._publish_media(svg, svg_path, svg_path.stat().st_size)
-        assert svg.status == "ready"
+        svg_asset = WebAsset(_source(origins, "vector.svg"))
+        svg = WebItem("image", asset=svg_asset)
+        await controller._publish_asset(svg_asset, [svg], svg_path, svg_path.stat().st_size)
+        assert svg_asset.status == "ready"
         assert svg.preview_url is None
         assert svg.preview_status == "unavailable"
 
         video_path = config.temp_dir / "clip.mp4"
         video_path.write_bytes(VIDEO_BYTES)
-        video = WebMedia("video", _source(origins, "clip.mp4"))
-        await controller._publish_media(video, video_path, len(VIDEO_BYTES))
+        video_asset = WebAsset(_source(origins, "clip.mp4"))
+        video = WebItem("video", asset=video_asset)
+        await controller._publish_asset(video_asset, [video], video_path, len(VIDEO_BYTES))
         assert video.preview_status == "ready"
         assert video.preview_url is not None
         video_token = video.preview_url.rsplit("/", 1)[-1]
@@ -1152,22 +1378,24 @@ def test_publish_media_only_previews_safe_temp_files(tmp_path):
 
         audio_path = config.temp_dir / "sound.mp3"
         audio_path.write_bytes(AUDIO_BYTES)
-        audio = WebMedia("audio", _source(origins, "sound.mp3"))
-        await controller._publish_media(audio, audio_path, len(AUDIO_BYTES))
+        audio_asset = WebAsset(_source(origins, "sound.mp3"))
+        audio = WebItem("audio", asset=audio_asset)
+        await controller._publish_asset(audio_asset, [audio], audio_path, len(AUDIO_BYTES))
         assert audio.preview_status == "ready"
         assert audio.preview_url is not None
 
         file_path = config.temp_dir / "manual.pdf"
         file_path.write_bytes(b"%PDF-1.4 fake")
-        document = WebMedia(
-            "file",
-            FileContent(source=_source(origins, "manual.pdf"), name="manual.pdf"),
-        )
-        await controller._publish_media(document, file_path, 13)
-        assert document.status == "ready"
+        document_asset = WebAsset(_source(origins, "manual.pdf"))
+        document = WebItem("file", asset=document_asset)
+        await controller._publish_asset(document_asset, [document], file_path, 13)
+        assert document_asset.status == "ready"
         assert document.preview_status == "unavailable"
         assert document.preview_url is None
-        assert document.name == "manual.pdf"
+        assert document_asset.name == "manual.pdf"
+        assert document.to_payload()["name"] == "manual.pdf"
+        assert document.to_payload()["format"] is None
+        assert document.to_payload()["url"] is None
 
         assert controller.resolve_preview("missing") is None
         assert controller.resolve_preview(token) is not None

@@ -11,11 +11,20 @@ from ...constants import COMMON_HEADER
 from ...downloaders import AiohttpDownloader
 from ...exception import ContentUnavailableError, LoginRequiredError
 from ...login.qr import QRLogin
-from ...models import Author, Content, ImageContent, VideoContent
+from ...models import (
+    Author,
+    Content,
+    GalleryContent,
+    ImageContent,
+    Post,
+    TextContent,
+    VideoContent,
+)
 from ...utils.cookie import (
     is_safe_cookie_value,
     parse_cookie_header,
 )
+from ...utils.counts import parse_count
 from ..base import BaseParser, ParseException, Platform, handle
 from .login import YuanbaoLoginProvider
 
@@ -34,7 +43,7 @@ class ShipinhaoParser(BaseParser):
     """
 
     # 平台信息
-    platform: ClassVar[Platform] = Platform(name="shipinhao", display_name="微信视频号")
+    platform: ClassVar[Platform] = Platform(name="shipinhao", display_name="视频号")
     BASE_URL: ClassVar[str] = "https://channels.weixin.qq.com"
     YUANBAO_BASE_URL: ClassVar[str] = "https://yuanbao.tencent.com"
 
@@ -91,7 +100,7 @@ class ShipinhaoParser(BaseParser):
             token, export_id = await self._parse_share_url(share_url)
 
         feed = await self._get_feed_info(export_id, token)
-        return self._build_result(feed, share_url)
+        return self._build_post(feed, share_url)
 
     async def _resolve_short_url(self, url: str) -> str:
         """解析微信视频号短链 301 重定向，转为 finder-preview 页面长链以提高元宝解析成功率"""
@@ -120,7 +129,7 @@ class ShipinhaoParser(BaseParser):
         raw = self.cfg.get_cookies(self.platform.name)
         if not raw.strip():
             raise LoginRequiredError(
-                "微信视频号解析需要配置「腾讯元宝」Cookie：\n"
+                "视频号解析需要配置「腾讯元宝」Cookie：\n"
                 "登录 yuanbao.tencent.com 后复制 Cookie 填入插件配置的视频号解析器中。"
             )
 
@@ -194,7 +203,7 @@ class ShipinhaoParser(BaseParser):
 
     # ---------------- 组装解析结果 ----------------
 
-    def _build_result(self, feed: dict[str, Any], share_url: str):
+    def _build_post(self, feed: dict[str, Any], share_url: str) -> Post:
         data = feed.get("data") or {}
         feed_info: dict[str, Any] = data.get("feedInfo") or {}
         author_info: dict[str, Any] = data.get("authorInfo") or {}
@@ -207,6 +216,7 @@ class ShipinhaoParser(BaseParser):
         is_picture_post = feed_info.get("mediaType") == 2
         contents: list[Content] = []
         if is_picture_post:
+            items: list[ImageContent] = []
             pictures = feed_info.get("picInfo")
             if isinstance(pictures, list):
                 for picture in pictures:
@@ -214,11 +224,13 @@ class ShipinhaoParser(BaseParser):
                         continue
                     url = picture.get("url")
                     if isinstance(url, str) and url.startswith(("https://", "http://")):
-                        contents.append(
+                        items.append(
                             ImageContent(
                                 self.downloader.download(url, default_suffix=".jpg")
                             )
                         )
+            if items:
+                contents.append(GalleryContent(tuple(items)))
         elif video_url := self._pick_video_url(feed_info):
             cover_url = feed_info.get("coverUrl")
             contents.append(
@@ -241,13 +253,31 @@ class ShipinhaoParser(BaseParser):
             else None,
         )
 
-        return self.result(
+        if is_picture_post and description:
+            contents.insert(0, TextContent(description))
+        like_label = feed_info.get("likeCountFmt")
+        share_label = feed_info.get("forwardCountFmt")
+        like_count = parse_count(like_label)
+        share_count = parse_count(share_label)
+        approximate_counts = {
+            field: label
+            for field, label, count in (
+                ("like_count", like_label, like_count),
+                ("share_count", share_label, share_count),
+            )
+            if count is None and isinstance(label, str) and label.strip()
+        }
+        return Post(
+            platform=self.platform,
             title="" if is_picture_post else description,
-            text=description if is_picture_post else "",
             author=author,
             contents=contents,
             timestamp=self._safe_int(feed_info.get("createtime")),
             url=share_url,
+            comment_count=parse_count(feed_info.get("commentCountFmt")),
+            like_count=like_count,
+            share_count=share_count,
+            approximate_counts=approximate_counts,
             extra={"info": self._build_stats(feed_info)},
         )
 
@@ -287,7 +317,12 @@ class ShipinhaoParser(BaseParser):
         pairs = (
             ("赞", feed_info.get("likeCountFmt")),
             ("爱心", feed_info.get("favCountFmt")),
-            ("评论", feed_info.get("commentCountFmt")),
+            (
+                "评论",
+                feed_info.get("commentCountFmt")
+                if parse_count(feed_info.get("commentCountFmt")) is None
+                else None,
+            ),
             ("转发", feed_info.get("forwardCountFmt")),
         )
         tokens = [f"{label} {value}" for label, value in pairs if value]

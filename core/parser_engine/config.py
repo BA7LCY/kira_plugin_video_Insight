@@ -1,7 +1,7 @@
 """解析引擎的配置类型（不依赖 KiraAI 或 AstrBot）。
 
-本文件以 astrbot_plugin_parser v2.2.8 的 core/config.py 为蓝本改写：
-只保留解析器实际读取的字段与行为，并去掉对 AstrBot 配置对象和路径工具的依赖。
+本文件以 astrbot_plugin_parser v2.4.2 的 core/config.py 为蓝本改写：
+保留解析器实际读取的字段与行为，并去掉对 AstrBot 配置对象和路径工具的依赖。
 数据目录、临时目录都由插件通过参数传入，必须位于插件数据目录内。
 """
 
@@ -29,31 +29,20 @@ _PARSER_ITEM_FIELDS: frozenset[str] = frozenset(
         "enable",
         "use_proxy",
         "cookies",
-        "show_body_text",
-        "show_cover",
         "use_original_image",
-        "mixed_layout",
-        "show_work_content",
-        "text_max_length",
-        "video_send_mode",
         "video_codec_list",
         "video_quality",
         "video_codec",
         "video_format",
         "block_pcdn",
-        "card_text_limit",
         "metube_url",
         "wait_timeout",
         "delete_after_fetch",
         "nsfw",
-        "max_page",
-        "image_send_mode",
-        "send_blue_links",
     }
 )
 
-# 上游模板里还有个别不在 ParserItem 注解中的字段（例如 xiaoheihe 的 video_only），
-# 允许覆盖它们，但读取时仍按上游行为抛 AttributeError。
+# 平台模板里实际出现的字段；新增平台字段时由 platform_defaults.py 引入。
 _ALL_TEMPLATE_KEYS: frozenset[str] = frozenset().union(
     *(set(values) for values in PLATFORM_DEFAULTS.values())
 )
@@ -66,27 +55,16 @@ _OVERRIDE_TYPES: dict[str, str] = {
     "enable": "bool",
     "use_proxy": "bool",
     "cookies": "str",
-    "show_body_text": "bool",
-    "show_cover": "bool",
     "use_original_image": "bool",
-    "mixed_layout": "bool",
-    "show_work_content": "bool",
-    "text_max_length": "int",
-    "video_send_mode": "str",
     "video_codec_list": "list[str]",
     "video_quality": "str",
     "video_codec": "str",
     "video_format": "str",
     "block_pcdn": "bool",
-    "card_text_limit": "int",
     "metube_url": "str",
     "wait_timeout": "int",
     "delete_after_fetch": "bool",
     "nsfw": "str",
-    "max_page": "int",
-    "image_send_mode": "str",
-    "send_blue_links": "bool",
-    "video_only": "bool",
 }
 
 _TYPE_LABELS = {
@@ -191,37 +169,48 @@ class ParserConfig:
 
 @dataclass
 class ParseRules:
-    """解析规则；本插件只使用其中的 max_comments，其余字段保留用于兼容上游代码。"""
+    """解析规则字段；本插件只开放主动工具，这些字段保留用于兼容上游代码。"""
 
     whitelist: list[str] = field(default_factory=list)
     blacklist: list[str] = field(default_factory=list)
-    arbiter: bool = False
+    arbiter: bool = True
     require_at_in_group: bool = False
     enable_reply_parse: bool = False
-    search_card_fallback: bool = False
-    debounce_interval: int = 0
-    source_max_size: int = 90
-    source_max_minute: int = 15
+    search_card_fallback: bool = True
+    debounce_interval: int = 300
+
+
+@dataclass
+class CollectionConfig:
+    """解析和搜索时向平台请求的评论与候选数量。"""
+
     max_comments: int = 3
+    fetch_comment_replies: bool = False
+    search_count: int = 18
 
 
 @dataclass
 class SendConfig:
-    """发送相关配置；本插件不发消息，render_card 固定为 False。"""
+    """发送相关字段；本插件不发送解析卡片，但卡片渲染会读取单页高度上限。"""
 
-    render_card: bool = False
-    forward_threshold: int = 0
-    audio_to_file: bool = False
+    single_media_mode: str = "smart"
+    card_page_height: int = 5000
+    markdown_threshold: int = 5000
+    forward_threshold: int = 2
+    forward_batch_size: int = 20
     show_download_fail_tip: bool = True
+    recall_results: bool = True
 
 
 @dataclass
 class NetworkConfig:
     """网络请求超时、重试与代理。"""
 
-    common_timeout: float = 30.0
-    download_timeout: float = 300.0
+    common_timeout: float = 15.0
+    download_timeout: float = 280.0
     download_retry_times: int = 1
+    source_max_size: int = 90
+    source_max_minute: int = 15
     # 未配置代理时必须是 None：Pixiv 等上游解析器会把代理直接传给
     # httpx.AsyncClient，传空字符串会报 "Unknown scheme for proxy URL"。
     proxy: str | None = None
@@ -257,9 +246,10 @@ class PluginConfig:
         context: Any = None,
         network: NetworkConfig | None = None,
         rules: ParseRules | None = None,
+        collection: CollectionConfig | None = None,
         send: SendConfig | None = None,
-        max_duration: float = 900.0,
-        max_size: int = 90 * 1024 * 1024,
+        max_duration: float | None = None,
+        max_size: int | None = None,
         timezone_info: tzinfo | None = None,
         plugin_dir: Path | None = None,
         sample_file: Path | None = None,
@@ -272,12 +262,26 @@ class PluginConfig:
             "https://cdn.jsdelivr.net/npm/emoji-datasource-facebook@14.0.0/img/facebook/64/"
         )
         self.emoji_style = "FACEBOOK"
-        self.max_duration = float(max_duration)
-        self.max_size = int(max_size)
+        self.network = network or NetworkConfig()
+        self.max_duration = float(
+            max_duration
+            if max_duration is not None
+            else self.network.source_max_minute * 60
+        )
+        self.max_size = int(
+            max_size
+            if max_size is not None
+            else self.network.source_max_size * 1024 * 1024
+        )
         self.result_ttl = 900
 
         self.data_dir = Path(data_dir)
-        self.plugin_dir = Path(plugin_dir) if plugin_dir else Path(__file__).resolve().parent
+        # config.py 位于插件根/core/parser_engine/，默认插件根是上两级目录。
+        self.plugin_dir = (
+            Path(plugin_dir)
+            if plugin_dir
+            else Path(__file__).resolve().parents[2]
+        )
         self.temp_dir = Path(temp_dir) if temp_dir else self.data_dir / "tmp"
         self.cookie_dir = Path(cookie_dir) if cookie_dir else self.data_dir / "cookies"
         for directory in (self.data_dir, self.temp_dir, self.cookie_dir):
@@ -285,13 +289,13 @@ class PluginConfig:
 
         self.timezone = timezone_info or _default_timezone()
         self.parser = parser
-        self.network = network or NetworkConfig()
         self.rules = rules or ParseRules()
+        self.collection = collection or CollectionConfig()
         self.send = send or SendConfig()
         self._on_cookies_changed = on_cookies_changed
         self._on_platform_enabled_changed = on_platform_enabled_changed
 
-        # 以下路径仅用于兼容上游字段；本插件不渲染卡片、不使用字体和按钮图片。
+        # Blitz 卡片和主题资源都位于插件根目录下。
         resource_dir = self.plugin_dir / "resources"
         self.sample_file = (
             Path(sample_file)
@@ -394,6 +398,7 @@ def build_parser_config(
 
 
 __all__ = [
+    "CollectionConfig",
     "NetworkConfig",
     "ParseRules",
     "ParserConfig",

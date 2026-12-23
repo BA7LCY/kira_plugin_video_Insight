@@ -15,6 +15,7 @@ from aiohttp import (
     ClientTimeout,
     TCPConnector,
 )
+from yarl import URL
 
 from ..config import PluginConfig
 from ..constants import COMMON_HEADER
@@ -37,6 +38,7 @@ class AiohttpDownloader(BaseDownloader):
         timeout: 调用方自定义的 aiohttp 超时。
         trusted_hosts: 允许请求和重定向的 HTTPS 主机；直连时还要求地址为公网。
             配置代理后由代理代为解析媒体主机。
+        preserve_url_encoding: 保留调用方已编码 URL 的原始编码。
     """
 
     def __init__(
@@ -47,11 +49,13 @@ class AiohttpDownloader(BaseDownloader):
         proxy: str | None = None,
         timeout: ClientTimeout | None = None,
         trusted_hosts: tuple[str, ...] = (),
+        preserve_url_encoding: bool = False,
     ) -> None:
         self.cfg = config
         self.default_headers = (COMMON_HEADER if headers is None else headers).copy()
         self.proxy = proxy or None
         self._trusted_hosts = trusted_hosts
+        self._preserve_url_encoding = preserve_url_encoding
         if timeout is None:
             total = float(config.network.download_timeout)
             timeout = ClientTimeout(
@@ -114,7 +118,8 @@ class AiohttpDownloader(BaseDownloader):
         return await handler(request)
 
     def _open_response(self, url: str, headers: dict[str, str]):
-        return self.client.get(url, headers=headers, allow_redirects=True)
+        request_url = URL(url, encoded=True) if self._preserve_url_encoding else url
+        return self.client.get(request_url, headers=headers, allow_redirects=True)
 
     async def close(self) -> None:
         """Close the session if a download opened it."""

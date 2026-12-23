@@ -14,9 +14,6 @@ from video_insight_plugin.core.parser_engine.models import (
     DownloadPlan,
     DownloadTrack,
     MediaSource,
-    ParseResult,
-    Platform,
-    VideoContent,
 )
 from video_insight_plugin.core.parser_engine.utils.media_files import generate_file_name
 
@@ -240,26 +237,3 @@ def test_ytdlp_plan_builders_include_network_and_media_metadata(tmp_path):
     assert hls_source.url == hls_url
     assert hls_source.plan is not None
     assert hls_source.plan.options == {"mode": "hls"}
-
-
-def test_parse_result_collects_unique_download_plans(tmp_path):
-    config = make_engine_config(tmp_path)
-    downloader = AiohttpDownloader(config)
-    plan_a = downloader.build_download_plan(
-        "https://example.test/a.mp4", file_name="a.mp4"
-    )
-    plan_b = downloader.build_download_plan(
-        "https://example.test/b.jpg", file_name="b.jpg"
-    )
-    source_a1 = MediaSource.from_path(tmp_path / "a1.mp4", plan=plan_a)
-    source_a2 = MediaSource.from_path(tmp_path / "a2.mp4", plan=plan_a)
-    source_b = MediaSource.from_path(tmp_path / "b.jpg", plan=plan_b)
-    result = ParseResult(
-        platform=Platform("test", "测试"),
-        contents=[
-            VideoContent(source_a1),
-            VideoContent(source_a2),
-            VideoContent(source_b),
-        ],
-    )
-    assert list(result.iter_download_plans()) == [plan_a, plan_b]

@@ -1,17 +1,30 @@
 """Parse public CNBlogs articles."""
 
+import re
+from asyncio import timeout
 from datetime import datetime
+from functools import partial
 from re import Match, fullmatch
 from typing import ClassVar
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
+from aiohttp import ClientError
 from bs4 import BeautifulSoup
+from bs4.element import Tag
 
 from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader
-from ..exception import ContentUnavailableError
-from ..models import Author, ParseResult, Platform, SendGroup, TextContent
+from ..exception import ContentUnavailableError, ParseException
+from ..models import (
+    Author,
+    MediaSource,
+    Platform,
+    Post,
+    VideoContent,
+)
 from ..utils.article import article_contents
+from ..utils.comments import comment_media_url
+from ..utils.url import is_trusted_https_url
 from ..utils.webpage import fetch_public_page
 from .base import BaseParser, handle
 
@@ -21,24 +34,107 @@ class CNBlogsParser(BaseParser):
 
     platform: ClassVar[Platform] = Platform("cnblogs", "博客园")
     ARTICLE_PATH = r"/(?P<blog>[\w-]+)/p/(?P<id>[1-9]\d{0,18})(?:\.html)?/?"
+    VIDEO_HOSTS = (
+        "cnblogs.com",
+        "www.cnblogs.com",
+        "gitee.com",
+        "raw.giteeusercontent.com",
+    )
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
         self.downloader = AiohttpDownloader(config, proxy=self.proxy)
         self._resources.push_async_callback(self.downloader.close)
+        self.video_downloader = AiohttpDownloader(
+            config, proxy=self.proxy, trusted_hosts=self.VIDEO_HOSTS
+        )
+        self._resources.push_async_callback(self.video_downloader.close)
+
+    def _article_component(
+        self, node: Tag, *, article_url: str
+    ) -> VideoContent | str | None:
+        if node.name == "video":
+            for candidate in (node, *node.find_all("source", recursive=False)):
+                src = candidate.get("src")
+                if not isinstance(src, str) or not src.strip():
+                    continue
+                try:
+                    url = urljoin(article_url, src.strip())
+                    parsed = urlsplit(url)
+                except ValueError:
+                    continue
+                if parsed.hostname not in self.VIDEO_HOSTS or not is_trusted_https_url(
+                    url, self.VIDEO_HOSTS, allow_fragment=False
+                ):
+                    continue
+                extension = parsed.path.rpartition(".")[2].lower()
+                if extension in {"webm", "mp4"}:
+                    return VideoContent(
+                        self.video_downloader.download(
+                            url,
+                            default_suffix=f".{extension}",
+                            headers={"Referer": article_url},
+                        ),
+                    )
+            return None
+        if "math" in node.get_attribute_list("class"):
+            text = node.get_text().strip()
+            if text.startswith(r"\[") and text.endswith(r"\]"):
+                # Indented Markdown blocks preserve the LaTeX source literally.
+                return (
+                    "\n\n"
+                    + "\n".join(f"    {line}" for line in text.splitlines())
+                    + "\n\n"
+                )
+            if text.startswith(r"\(") and text.endswith(r"\)"):
+                fence = "`" * (1 + max(map(len, re.findall(r"`+", text)), default=0))
+                return f"{fence} {text} {fence}"
+        return None
+
+    async def _find_author_avatar(
+        self, blog: str, article_url: str
+    ) -> MediaSource | None:
+        author_url = f"https://www.cnblogs.com/{blog}".casefold()
+        try:
+            async with timeout(3):
+                for page_number in range(1, 4):
+                    html, _ = await fetch_public_page(
+                        self.session,
+                        f"https://www.cnblogs.com/sitehome/p/{page_number}",
+                        ("cnblogs.com",),
+                    )
+                    for row in BeautifulSoup(html, "html.parser").select(".post-item"):
+                        author = row.select_one("a.post-item-author[href]")
+                        if author is None or (
+                            str(author["href"]).rstrip("/").casefold() != author_url
+                        ):
+                            continue
+                        image = row.select_one("img.avatar[src]")
+                        if image is None:
+                            continue
+                        url = comment_media_url(image["src"], ("pic.cnblogs.com",))
+                        if url and urlsplit(url).hostname == "pic.cnblogs.com":
+                            return self.downloader.download(
+                                url,
+                                default_suffix=".jpg",
+                                headers={"Referer": article_url},
+                            )
+        except (ClientError, TimeoutError, ParseException):
+            return None
+        return None
 
     @handle(
         "cnblogs.com/",
         rf"(?<![\w.@/-])https?://(?:www\.)?cnblogs\.com{ARTICLE_PATH}(?=$|[\s?#<>\])，。！？])",
     )
-    async def _parse_article(self, searched: Match[str]) -> ParseResult:
-        """Extract the main article while retaining code and inline images.
+    async def _parse_article(self, searched: Match[str]) -> Post:
+        """Extract the main article and its embedded media.
 
         Args:
             searched: The matched CNBlogs article URL.
 
         Returns:
-            The article and its text and images in reading order.
+            The article and its contents in reading order.
         """
         blog, article_id = searched.group("blog", "id")
         url = f"https://www.cnblogs.com/{blog}/p/{article_id}.html"
@@ -70,20 +166,27 @@ class CNBlogsParser(BaseParser):
             except ValueError:
                 pass
         contents = article_contents(
-            body, final_url, ("cnblogs.com", "cnblogsimg.com"), self.downloader
+            body,
+            final_url,
+            ("cnblogs.com", "cnblogsimg.com"),
+            self.downloader,
+            markdown=True,
+            preserve_links=True,
+            parse_special=partial(self._article_component, article_url=final_url),
         )
         if not contents:
             raise ContentUnavailableError("博客园文章正文为空")
-        return self.result(
+        avatar = (
+            await self._find_author_avatar(blog, final_url) if author_node else None
+        )
+        return Post(
+            platform=self.platform,
+            source_id=article_id,
             url=final_url,
             title=title,
-            author=Author(author),
-            timestamp=timestamp,
-            text="\n".join(
-                item.text for item in contents if isinstance(item, TextContent)
+            author=Author(
+                author, avatar=avatar, profile_url=f"https://www.cnblogs.com/{blog}"
             ),
+            timestamp=timestamp,
             contents=contents,
-            send_groups=[
-                SendGroup(contents=[TextContent(title), *contents], render_card=False)
-            ],
         )

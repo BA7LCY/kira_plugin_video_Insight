@@ -91,7 +91,22 @@
       "searchAction": "Search",
       "searching": "Searching…",
       "noSearchResults": "No results found",
-      "searchFailed": "Search failed. Try again shortly."
+      "searchFailed": "Search failed. Try again shortly.",
+      "quote": "Quoted post",
+      "embed": "Embedded work",
+      "postViews": "Views",
+      "postLikes": "likes",
+      "postFavorites": "saves",
+      "postShares": "shares",
+      "roomLive": "Live",
+      "roomOffline": "Offline",
+      "roomEnded": "Ended",
+      "roomUnknown": "Live status unknown",
+      "roomViewers": "Viewers",
+      "roomCategories": "Categories",
+      "roomTags": "Tags",
+      "videoAiSummary": "AI summary",
+      "searchPlays": "plays"
     }
   }
 }

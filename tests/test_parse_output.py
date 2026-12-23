@@ -1,4 +1,4 @@
-"""Tests for the bounded, untrusted-wrapped parse_link output."""
+"""测试 parse_link 的有界、不可信包裹输出。"""
 
 from __future__ import annotations
 
@@ -14,16 +14,16 @@ from video_insight_plugin.core.parser_engine.models import (
     Author,
     Comment,
     FileContent,
-    GraphicsContent,
+    GalleryContent,
     ImageContent,
     LinkContent,
     LivePhotoContent,
     MediaSource,
-    ParseResult,
     Platform,
     PollContent,
     PollOption,
-    QuoteContent,
+    Post,
+    PostReferenceContent,
     StickerContent,
     TextContent,
     VideoContent,
@@ -57,30 +57,63 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
     live_preview = ImageContent(_source(url="https://example.test/live.jpg"), alt="预览")
     comment = Comment(
         "评论者",
-        "评论内容",
+        contents=(
+            TextContent("评论内容"),
+            # 旧模型的 pictures 现在改为评论 contents 中的图片内容。
+            ImageContent(_source(url="https://example.test/comment.jpg")),
+        ),
         timestamp=1_700_000_001,
         like_count=5,
-        pictures=(_source(url="https://example.test/comment.jpg"),),
-        replies=(Comment("回复者", "回复内容"),),
+        replies=(Comment("回复者", contents=(TextContent("回复内容"),)),),
         reply_count=2,
         location="北京",
-        reply_to="某人",
+        reply_name="某人",
         pinned=True,
         author_liked=True,
     )
+    quote_post = Post(
+        platform=Platform("douyin", "抖音"),
+        title="引用内容",
+        contents=[TextContent("引用")],
+    )
+    repost_post = Post(
+        platform=Platform("weibo", "微博"),
+        title="转发内容",
+        contents=[TextContent("转发正文")],
+    )
+    # 新模型从 MediaSource 读取媒体大小和后缀，先模拟已加载的元数据。
+    image_source = _source(url="https://example.test/p.jpg")
+    image_source.size_bytes = 1234
+    image_source.format = "jpg"
+    audio_source = _source(url="https://example.test/a.mp3")
+    audio_source.size_bytes = 2345
+    audio_source.format = "mp3"
+    video_source = _source(url="https://example.test/v.mp4")
+    video_source.size_bytes = 3456
+    video_source.format = "mp4"
+    file_source = MediaSource(
+        _never_load, url="https://example.test/f.pdf", filename="说明.pdf"
+    )
+    file_source.size_bytes = 4567
+    live_source = _source(url="https://example.test/l.mp4")
+    live_source.size_bytes = 5678
+    live_source.format = "mp4"
+    gallery_source = _source(url="https://example.test/g.jpg")
+    gallery_source.size_bytes = 6789
+    gallery_source.format = "jpg"
     loop: dict = {}
     loop["self"] = loop
-    result = ParseResult(
+    result = Post(
         platform=Platform("douyin", "抖音"),
         author=Author("作者", description="作者简介"),
         title="标题",
-        text="正文",
+        summary="正文",
         timestamp=1_700_000_000,
         url="https://example.test/post/1",
         contents=[
             TextContent("纯文字"),
             StickerContent(_source(url="https://example.test/s.png"), "贴图"),
-            QuoteContent("引用"),
+            PostReferenceContent(quote_post, relation="quote"),
             LinkContent(
                 "https://example.test/link",
                 title="链接标题",
@@ -88,63 +121,55 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
                 preview=_source(url="https://example.test/link.jpg"),
             ),
             PollContent(
-                options=(PollOption("赞成", 3), PollOption("反对")),
+                options=(PollOption("赞成", votes=3), PollOption("反对")),
                 total_votes=7,
                 total_voters=5,
                 closed=True,
                 close_at="2026-01-01",
             ),
             ImageContent(
-                _source(url="https://example.test/p.jpg"),
+                image_source,
                 dimensions=(800, 600),
                 alt="图片",
-                size=1234,
-                format="jpg",
             ),
             AudioContent(
-                _source(url="https://example.test/a.mp3"),
+                audio_source,
                 duration=12.5,
                 title="音频",
-                artists="歌手",
-                album="专辑",
+                description="音频简介",
                 cover=_source(url="https://example.test/ac.jpg"),
                 transcript="歌词",
-                size=2345,
-                format="mp3",
             ),
             VideoContent(
-                _source(url="https://example.test/v.mp4"),
+                video_source,
                 cover=_source(url="https://example.test/vc.jpg"),
                 duration=34.5,
                 title="视频",
                 dimensions=(1920, 1080),
-                size=3456,
-                format="mp4",
+                description="视频简介",
+                ai_summary="AI 总结",
                 animated=True,
             ),
-            FileContent(_source(url="https://example.test/f.pdf"), name="说明.pdf", size=4567),
+            FileContent(file_source),
             LivePhotoContent(
-                _source(url="https://example.test/l.mp4"),
+                live_source,
                 preview=live_preview,
-                size=5678,
-                format="mp4",
             ),
-            GraphicsContent(
-                _source(url="https://example.test/g.jpg"),
-                text="图文正文",
-                alt="图文",
-                dimensions=(640, 480),
-                size=6789,
-                format="jpg",
+            # 旧模型的 GraphicsContent 改为图片画廊。
+            GalleryContent(
+                items=(
+                    ImageContent(
+                        gallery_source,
+                        dimensions=(640, 480),
+                        description="图文正文",
+                        alt="图文",
+                    ),
+                )
             ),
+            PostReferenceContent(repost_post, relation="repost"),
         ],
         comments=[comment],
         comment_count=9,
-        repost=ParseResult(
-            platform=Platform("weibo", "微博"),
-            title="转发内容",
-            text="转发正文",
-        ),
         extra={
             "info": "说明",
             "blob": b"abc",
@@ -160,7 +185,27 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
     assert data["platform_name"] == "抖音"
     assert data["url"] == "https://example.test/post/1"
     assert data["title"] == "标题"
-    assert data["text"] == "正文"
+    assert data["summary"] == "正文"
+    assert data["text"] == "\n".join(
+        [
+            "纯文字",
+            "贴图",
+            "链接标题",
+            "链接简介",
+            "https://example.test/link",
+            "投票已结束",
+            "赞成 3票",
+            "反对",
+            "共 7 票",
+            "5 人参与",
+            "图片",
+            "音频",
+            "音频简介",
+            "视频简介",
+            "AI 总结",
+            "图文正文",
+        ]
+    )
     assert data["timestamp"] == 1_700_000_000
     assert data["author"] == {"name": "作者", "description": "作者简介"}
     assert data["comment_count"] == 9
@@ -169,7 +214,7 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
     assert [item["kind"] for item in contents] == [
         "text",
         "sticker",
-        "quote",
+        "post_reference",
         "link",
         "poll",
         "image",
@@ -177,15 +222,26 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
         "video",
         "file",
         "live_photo",
-        "graphics",
+        "gallery",
+        "post_reference",
     ]
     assert contents[0] == {"kind": "text", "text": "纯文字"}
     assert contents[1] == {
         "kind": "sticker",
         "url": "https://example.test/s.png",
-        "fallback_text": "贴图",
+        "alt": "贴图",
     }
-    assert contents[2] == {"kind": "quote", "text": "引用"}
+    assert contents[2] == {
+        "kind": "post_reference",
+        "relation": "quote",
+        "post": {
+            "platform": "douyin",
+            "platform_name": "抖音",
+            "title": "引用内容",
+            "text": "引用",
+            "contents": [{"kind": "text", "text": "引用"}],
+        },
+    }
     assert contents[3] == {
         "kind": "link",
         "url": "https://example.test/link",
@@ -195,6 +251,7 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
     }
     assert contents[4] == {
         "kind": "poll",
+        "text": "投票已结束\n赞成 3票\n反对\n共 7 票\n5 人参与",
         "options": [{"text": "赞成", "votes": 3}, {"text": "反对"}],
         "total_votes": 7,
         "total_voters": 5,
@@ -213,13 +270,12 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
         "kind": "audio",
         "url": "https://example.test/a.mp3",
         "title": "音频",
-        "artists": "歌手",
-        "album": "专辑",
+        "description": "音频简介",
         "cover_url": "https://example.test/ac.jpg",
         "duration": 12.5,
+        "transcript": "歌词",
         "size": 2345,
         "format": "mp3",
-        "transcript": "歌词",
     }
     assert contents[7] == {
         "kind": "video",
@@ -228,9 +284,11 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
         "cover_url": "https://example.test/vc.jpg",
         "duration": 34.5,
         "dimensions": [1920, 1080],
+        "description": "视频简介",
+        "ai_summary": "AI 总结",
+        "animated": True,
         "size": 3456,
         "format": "mp4",
-        "animated": True,
     }
     assert contents[8] == {
         "kind": "file",
@@ -246,32 +304,48 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
         "format": "mp4",
     }
     assert contents[10] == {
-        "kind": "graphics",
-        "url": "https://example.test/g.jpg",
-        "text": "图文正文",
-        "alt": "图文",
-        "dimensions": [640, 480],
-        "size": 6789,
-        "format": "jpg",
+        "kind": "gallery",
+        "items": [
+            {
+                "kind": "image",
+                "url": "https://example.test/g.jpg",
+                "alt": "图文",
+                "description": "图文正文",
+                "dimensions": [640, 480],
+                "size": 6789,
+                "format": "jpg",
+            }
+        ],
     }
 
     serialized_comment = data["comments"][0]
     assert serialized_comment == {
         "author": "评论者",
         "text": "评论内容",
+        "contents": [
+            {"kind": "image", "url": "https://example.test/comment.jpg"}
+        ],
+        "picture_count": 1,
         "timestamp": 1_700_000_001,
         "like_count": 5,
         "location": "北京",
         "reply_to": "某人",
         "pinned": True,
         "author_liked": True,
-        "picture_count": 1,
         "reply_count": 2,
         "replies": [{"author": "回复者", "text": "回复内容"}],
     }
-    assert data["repost"]["platform"] == "weibo"
-    assert data["repost"]["title"] == "转发内容"
-    assert "comments" not in data["repost"]
+    # 旧模型顶层的 repost 字段改为内容列表中的转发引用。
+    repost_reference = contents[11]
+    assert repost_reference["relation"] == "repost"
+    assert repost_reference["post"]["platform"] == "weibo"
+    assert repost_reference["post"]["platform_name"] == "微博"
+    assert repost_reference["post"]["title"] == "转发内容"
+    assert repost_reference["post"]["text"] == "转发正文"
+    assert repost_reference["post"]["contents"] == [
+        {"kind": "text", "text": "转发正文"}
+    ]
+    assert "comments" not in repost_reference["post"]
 
     assert data["extra"] == {
         "info": "说明",
@@ -283,19 +357,22 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
 
 
 def test_serialize_parse_result_truncates_large_collections_and_text():
-    result = ParseResult(
+    result = Post(
         platform=Platform("weibo", "微博"),
         author=Author("名" * 350),
         title="标" * 600,
-        text="文" * 6100,
+        summary="文" * 6100,
         contents=[TextContent(f"内容{index}") for index in range(55)],
-        comments=[Comment("评" * 150, "评" * 850) for _ in range(25)],
+        comments=[
+            Comment("评" * 150, contents=(TextContent("评" * 850),))
+            for _ in range(25)
+        ],
     )
 
     data = serialize_parse_result(result)
 
     assert data["title"] == "标" * 499 + "…"
-    assert data["text"] == "文" * 5999 + "…"
+    assert data["summary"] == "文" * 5999 + "…"
     assert data["author"]["name"] == "名" * 299 + "…"
     assert len(data["contents"]) == 50
     assert data["contents_omitted_count"] == 5
@@ -304,10 +381,19 @@ def test_serialize_parse_result_truncates_large_collections_and_text():
     assert data["comments_omitted_count"] == 5
     assert data["comments"][0]["author"] == "评" * 99 + "…"
     assert data["comments"][0]["text"] == "评" * 799 + "…"
+    # 顶层 text 由正文内容拼接；单独验证拼接后的 6000 字截断。
+    assert data["text"].startswith("内容0\n内容1")
+    long_text = serialize_parse_result(
+        Post(
+            platform=Platform("weibo", "微博"),
+            contents=[TextContent("文" * 6100)],
+        )
+    )
+    assert long_text["text"] == "文" * 5999 + "…"
 
 
 def test_serialize_parse_result_serializes_downloads_notes_and_omits_optional_fields():
-    result = ParseResult(platform=Platform("douyin", "抖音"), title="带下载")
+    result = Post(platform=Platform("douyin", "抖音"), title="带下载")
     report = ParseDownloadReport(
         records=[
             {
@@ -379,7 +465,7 @@ def test_format_parse_result_wraps_payload_and_escapes_untrusted_text():
     assert len(output) <= 16000
 
 
-def test_format_parse_result_shrinks_extra_comments_repost_and_contents():
+def test_format_parse_result_shrinks_extra_comments_post_references_and_contents():
     payload = {
         "platform": "douyin",
         "platform_name": "抖音",
@@ -387,9 +473,15 @@ def test_format_parse_result_shrinks_extra_comments_repost_and_contents():
         "title": "标" * 1000,
         "text": "正" * 5000,
         "extra": {"info": "说" * 1000},
-        "contents": [{"kind": "text", "text": "段" * 1500} for _ in range(40)],
+        "contents": [{"kind": "text", "text": "段" * 1500} for _ in range(40)]
+        + [
+            {
+                "kind": "post_reference",
+                "relation": "repost",
+                "post": {"platform": "weibo", "title": "转" * 500, "text": "转" * 1500},
+            }
+        ],
         "comments": [{"author": "甲", "text": "评" * 500} for _ in range(30)],
-        "repost": {"platform": "weibo", "title": "转" * 500, "text": "转" * 1500},
         "notes": ["备" * 800, "注" * 800],
     }
 
@@ -399,12 +491,13 @@ def test_format_parse_result_shrinks_extra_comments_repost_and_contents():
     assert len(output) <= 4000
     assert data["truncated"] is True
     omitted = data["omitted_fields"]
-    assert {"extra", "comments", "repost"} <= set(omitted)
+    assert {"extra", "comments", "post_references"} <= set(omitted)
     assert "extra" not in data
     assert "comments" not in data
-    assert "repost" not in data
     assert len(data["contents"]) == 1
-    assert data["contents_omitted_count"] == 39
+    assert data["contents"][0]["kind"] == "text"
+    assert data["contents"][0]["text"] == "段" * 599 + "…"
+    assert data["contents_omitted_count"] == 40
     assert data["title"] == "标" * 119 + "…"
     assert data["text"] == "正" * 599 + "…"
     assert all(len(note) <= 200 for note in data.get("notes", []))

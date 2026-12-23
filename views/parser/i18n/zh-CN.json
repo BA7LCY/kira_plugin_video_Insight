@@ -61,7 +61,7 @@
       "contentUnavailable": "原内容已失效或无法访问",
       "parseFailed": "解析失败，请检查链接或稍后重试",
       "timeout": "解析或媒体下载超时",
-      "limit": "媒体超过大小或时长限制",
+      "limit": "此项媒体大小或时长超限",
       "checkLogin": "检测凭据",
       "credentialUnavailable": "暂时无法验证凭据",
       "credentialStates": {
@@ -91,7 +91,22 @@
       "searchAction": "搜索",
       "searching": "正在搜索…",
       "noSearchResults": "没有找到相关内容",
-      "searchFailed": "搜索失败，请稍后重试"
+      "searchFailed": "搜索失败，请稍后重试",
+      "quote": "引用原帖",
+      "embed": "嵌入作品",
+      "postViews": "观看量",
+      "postLikes": "赞",
+      "postFavorites": "收藏",
+      "postShares": "分享",
+      "roomLive": "直播中",
+      "roomOffline": "未开播",
+      "roomEnded": "已结束",
+      "roomUnknown": "直播状态未知",
+      "roomViewers": "观看人数",
+      "roomCategories": "分区",
+      "roomTags": "标签",
+      "videoAiSummary": "AI 总结",
+      "searchPlays": "次播放"
     }
   }
 }

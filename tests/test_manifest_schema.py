@@ -29,12 +29,13 @@ FIELD_ATTRS = {
     ("section_parser", "proxy"): "parser_proxy",
     ("section_parser", "max_duration_sec"): "parser_max_duration_sec",
     ("section_parser", "max_comments"): "parser_max_comments",
+    ("section_parser", "fetch_comment_replies"): "parser_fetch_comment_replies",
+    ("section_parser", "search_count"): "parser_search_count",
     ("section_parser", "qq_video_send_timeout_sec"): "parser_qq_video_send_timeout_sec",
     ("section_parser", "ttl_hours"): "parser_ttl_hours",
     ("section_parser", "ytdlp_fallback"): "parser_ytdlp_fallback",
     ("section_parser", "dedupe_window_sec"): "parser_dedupe_window_sec",
     ("section_search", "result_limit"): "search_result_limit",
-    ("section_search", "cards_per_row"): "search_cards_per_row",
     ("section_search", "budget_sec"): "search_budget_sec",
     ("section_media", "max_size_mb"): "max_size_mb",
     ("section_media", "compress_max_mb"): "compress_max_mb",
@@ -105,7 +106,7 @@ def test_manifest_declares_expected_plugin_identity():
     manifest = _load_json("manifest.json")
     assert manifest["plugin_id"] == "video-insight"
     assert manifest["display_name"] == "视界解读"
-    assert manifest["version"] == "1.0.0"
+    assert manifest["version"] == "1.1.0"
     assert (
         manifest["repo"]
         == "https://github.com/BA7LCY/kira_plugin_video_Insight"
@@ -206,7 +207,7 @@ def test_schema_has_all_sections_fields_and_hints():
             assert "default" in spec, (section_name, field_name)
             actual_pairs.add((section_name, field_name))
     assert actual_pairs == set(FIELD_ATTRS) | FORM_FIELD_PAIRS
-    assert len(schema) == 19
+    assert len(schema) == 15
     for section_name, section in schema.items():
         for field_name, spec in section["fields"].items():
             if spec["type"] == "multi_select":
@@ -725,7 +726,7 @@ def test_readme_is_compact_and_covers_main_sections():
     readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
 
     assert (
-        "![version](https://img.shields.io/badge/version-1.0.0-4e9a06)"
+        "![version](https://img.shields.io/badge/version-1.1.0-4e9a06)"
         in readme
     )
 

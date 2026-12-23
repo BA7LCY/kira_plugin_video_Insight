@@ -1,8 +1,8 @@
 """解析引擎服务：负责平台注册、链接分派、搜索、媒体落盘与平台登录。
 
-这是 astrbot_plugin_parser core/service.py 的插件内版本：
-保留解析器实例化、路由匹配、parse_url、load_media、搜索和平台登录；
-不含卡片渲染、消息发送、去抖和 WebUI 控制器。
+这是 astrbot_plugin_parser v2.4.2（74b7265）core/service.py 的插件内版本：
+保留解析器实例化、路由匹配、parse_url、Post 解析、搜索和平台登录；
+不含卡片发送、去抖、被动消息解析和 WebUI 控制器。
 """
 
 from __future__ import annotations
@@ -11,27 +11,34 @@ import asyncio
 import hashlib
 import importlib
 import re
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Iterable
 from contextlib import AsyncExitStack, aclosing
-from pathlib import Path
-from stat import S_ISREG
+from dataclasses import dataclass, field, replace
 from typing import cast
 
 from .compat import logger
 from .config import PluginConfig
 from .exception import ParseException, SizeLimitException, UnsupportedLinkError
 from .models import (
+    Author,
     LoginEvent,
     LoginStatus,
     MediaSource,
     MediaUpdate,
-    ParseResult,
     Platform,
-    SearchBatch,
-    SearchResult,
+    Post,
 )
 from .models.login import LoginCredential
 from .parsers.base import BaseParser, LoginFlow
+
+
+@dataclass(frozen=True, slots=True)
+class SearchBatch:
+    """一次搜索的结果、命中的平台和依次尝试过的平台代码。"""
+
+    results: list[Post] = field(default_factory=list)
+    platform: str = ""
+    attempted_platforms: list[str] = field(default_factory=list)
 
 
 class ParserService:
@@ -195,8 +202,12 @@ class ParserService:
         return None
 
     def platforms(self) -> list[str]:
-        """返回当前启用且已注册的平台代码。"""
+        """返回当前可用（已启用且已注册）的平台代码。"""
         return sorted(self._classes)
+
+    def get_parser(self, platform_name: str) -> BaseParser | None:
+        """按平台代码返回已启用的解析器实例。"""
+        return self._parsers.get(platform_name)
 
     def enabled_platforms(self) -> list[Platform]:
         """按启用顺序返回当前可用解析器的平台信息。"""
@@ -208,15 +219,13 @@ class ParserService:
             parser for parser in self._parsers.values() if parser.supports_search
         ]
 
-    def searchable_platforms(self) -> list[str]:
-        """返回当前已启用且支持搜索的平台代码。"""
-        return [
-            parser.platform.name for parser in self._searchable_parsers()
-        ]
-
-    def searchable_platform_objects(self) -> list[Platform]:
+    def searchable_platforms(self) -> list[Platform]:
         """返回当前已启用且支持搜索的平台信息。"""
         return [parser.platform for parser in self._searchable_parsers()]
+
+    def searchable_platform_objects(self) -> list[Platform]:
+        """返回当前已启用且支持搜索的平台信息（插件页面使用的别名）。"""
+        return self.searchable_platforms()
 
     def search_platform_choices(self) -> list[tuple[str, str]]:
         """返回可搜索平台的 (代码, 显示名) 列表，供插件提示使用。"""
@@ -260,9 +269,10 @@ class ParserService:
         if not self._initialized:
             await self.initialize()
 
+        available = self.searchable_platforms()
         if platform_name:
             selected = platform_name.strip().lower()
-            if selected not in self.searchable_platforms():
+            if selected not in {platform.name for platform in available}:
                 raise UnsupportedLinkError(
                     f"Search is unavailable for platform: {selected}"
                 )
@@ -270,17 +280,17 @@ class ParserService:
                 selected, keyword, page=page, count=count
             )
             return SearchBatch(
-                results=results,
+                results=list(results),
                 platform=selected,
                 attempted_platforms=[selected],
             )
 
         attempted: list[str] = []
-        for parser in self._searchable_parsers():
-            attempted.append(parser.platform.name)
+        for platform in available:
+            attempted.append(platform.name)
             try:
                 results = await self.search(
-                    parser.platform.name,
+                    platform.name,
                     keyword,
                     page=page,
                     count=count,
@@ -288,17 +298,31 @@ class ParserService:
             except Exception as exc:
                 logger.warning(
                     "Platform search failed for %s: %s",
-                    parser.platform.name,
+                    platform.name,
                     exc,
                 )
                 continue
             if results:
                 return SearchBatch(
-                    results=results,
-                    platform=parser.platform.name,
+                    results=list(results),
+                    platform=platform.name,
                     attempted_platforms=attempted,
                 )
         return SearchBatch(attempted_platforms=attempted)
+
+    async def search_with_fallback(
+        self,
+        keyword: str,
+        *,
+        platform_name: str = "",
+        page: int = 1,
+        count: int = 10,
+    ) -> list[Post]:
+        """搜索一个平台，或按顺序回退到第一个有结果的平台。"""
+        batch = await self.search_batch(
+            keyword, platform_name=platform_name, page=page, count=count
+        )
+        return list(batch.results)
 
     async def search(
         self,
@@ -307,37 +331,34 @@ class ParserService:
         *,
         page: int = 1,
         count: int = 10,
-    ) -> list[SearchResult]:
+    ) -> list[Post]:
         """在指定平台搜索，校验平台已启用且支持搜索。"""
         selected = (platform_name or "").strip().lower()
-        if selected not in self.searchable_platforms():
-            raise UnsupportedLinkError(
-                f"Search is unavailable for platform: {selected}"
-            )
         parser = self._parsers.get(selected)
-        if parser is None:
+        if parser is None or not parser.supports_search:
             raise UnsupportedLinkError(
                 f"Search is unavailable for platform: {selected}"
             )
         results = await parser.search(keyword, page=page, count=count)
         return list(results)[:count]
 
-    def search_thumbnail(self, result: SearchResult):
-        """返回平台解析器按需下载封面所用的 ImageContent。"""
-        parser = self._parsers.get(result.platform)
-        if parser is None:
+    def search_thumbnail(self, result: Post) -> MediaSource | None:
+        """返回搜索候选封面使用的媒体源，没有封面时返回 None。"""
+        cover = getattr(result, "cover", None)
+        if cover is None:
             return None
-        return parser.search_thumbnail(result)
+        source = getattr(cover, "source", None)
+        return source if isinstance(source, MediaSource) else None
 
     async def load_search_thumbnail(
-        self, result: SearchResult, *, timeout: float | None = None
+        self, result: Post, *, timeout: float | None = None
     ) -> MediaUpdate | None:
         """加载一条搜索候选的缩略图媒体，没有封面时返回 None。"""
         source = self.search_thumbnail(result)
         if source is None:
             return None
         async with aclosing(
-            self.load_media(None, sources=(source,), timeout=timeout)
+            self.load_media(sources=(source,), timeout=timeout)
         ) as updates:
             return await anext(updates)
 
@@ -369,8 +390,8 @@ class ParserService:
 
     async def parse_url(
         self, text: str, *, platform_name: str | None = None
-    ) -> ParseResult:
-        """解析一个链接或包含链接的文本。
+    ) -> Post:
+        """解析一个链接或包含链接的文本，返回新的 Post 模型。
 
         Args:
             text: 链接或包含链接的文本。
@@ -409,6 +430,66 @@ class ParserService:
             reason = self._init_errors.get(name, "解析器初始化失败")
             raise ParseException(f"平台 {name} 暂时不可用：{reason}")
         return await parser.parse(keyword, match)
+
+    async def parse_search_result(self, candidate: Post) -> Post:
+        """解析选中的搜索候选，并用搜索结果的元数据补全缺失字段。"""
+        if not candidate.url:
+            raise UnsupportedLinkError("Search result has no URL")
+        post = await self.parse_url(
+            candidate.url, platform_name=candidate.platform.name
+        )
+        author = post.author or candidate.author
+        if post.author is not None and candidate.author is not None:
+            detail_author, search_author = post.author, candidate.author
+            same_author = (
+                detail_author.source_id == search_author.source_id
+                if detail_author.source_id and search_author.source_id
+                else not (detail_author.name and search_author.name)
+                or detail_author.name == search_author.name
+            )
+            if same_author:
+                author = Author(
+                    name=detail_author.name or search_author.name,
+                    avatar=detail_author.avatar or search_author.avatar,
+                    description=detail_author.description or search_author.description,
+                    source_id=detail_author.source_id or search_author.source_id,
+                    profile_url=detail_author.profile_url or search_author.profile_url,
+                )
+        return replace(
+            post,
+            source_id=post.source_id or candidate.source_id,
+            title=post.title or candidate.title,
+            author=author,
+            url=post.url or candidate.url,
+            timestamp=post.timestamp
+            if post.timestamp is not None
+            else candidate.timestamp,
+            updated_at=post.updated_at
+            if post.updated_at is not None
+            else candidate.updated_at,
+            tags=post.tags or candidate.tags,
+            contents=post.contents if post.contents is not None else candidate.contents,
+            cover=post.cover or candidate.cover,
+            summary=post.summary or candidate.summary,
+            duration=post.duration if post.duration is not None else candidate.duration,
+            view_count=post.view_count
+            if post.view_count is not None
+            else candidate.view_count,
+            comment_count=post.comment_count
+            if post.comment_count is not None
+            else candidate.comment_count,
+            like_count=post.like_count
+            if post.like_count is not None
+            else candidate.like_count,
+            favorite_count=post.favorite_count
+            if post.favorite_count is not None
+            else candidate.favorite_count,
+            share_count=post.share_count
+            if post.share_count is not None
+            else candidate.share_count,
+            approximate_counts=post.approximate_counts or candidate.approximate_counts,
+            extra=candidate.extra | post.extra,
+        )
 
     def find_login_platforms(self, query: str = "") -> list[Platform]:
         """查找已启用并支持登录的平台，精确匹配优先。"""
@@ -529,39 +610,35 @@ class ParserService:
 
     async def load_media(
         self,
-        result: ParseResult | None,
         *,
-        sources: Iterable[MediaSource] | None = None,
+        sources: Iterable[MediaSource],
         timeout: float | None = None,
-    ) -> AsyncIterator[MediaUpdate]:
+    ) -> AsyncGenerator[MediaUpdate, None]:
         """并发加载媒体源，每完成一个就产出一个结果。
 
         Args:
-            result: parse_url 返回的解析结果；只传 sources 时可为 None。
-            sources: 只加载指定的媒体源；默认加载结果里的全部媒体源。
+            sources: 要加载的媒体源，按原始来源对象去重。
             timeout: 单个媒体源开始加载后的限时（秒）。
         """
 
         async def load(source: MediaSource) -> MediaUpdate:
             try:
                 async with self._media_slots, asyncio.timeout(timeout):
-                    path: Path = await source.get_path()
-                    info = path.stat()
-                    if not S_ISREG(info.st_mode):
-                        raise FileNotFoundError(path)
-                    if info.st_size > self._config.max_size:
+                    path = await source.get_path()
+                    if (
+                        source.size_bytes is not None
+                        and source.size_bytes > self._config.max_size
+                    ):
                         raise SizeLimitException
             except Exception as error:
                 return MediaUpdate(source, error=error)
-            return MediaUpdate(source, path=path, size_bytes=info.st_size)
+            return MediaUpdate(
+                source, path=path, size_bytes=source.size_bytes, format=source.format
+            )
 
-        if sources is not None:
-            selected = sources
-        elif result is not None:
-            selected = result.iter_media_sources()
-        else:
-            raise ValueError("load_media requires a parse result or media sources")
-        origins = dict.fromkeys(source.origin for source in selected)
+        origins = dict.fromkeys(source.origin for source in sources)
+        if not origins:
+            return
         tasks = [asyncio.create_task(load(source)) for source in origins]
         self._media_tasks.update(tasks)
         try:
@@ -575,4 +652,4 @@ class ParserService:
             self._media_tasks.difference_update(tasks)
 
 
-__all__ = ["ParserService"]
+__all__ = ["ParserService", "SearchBatch"]

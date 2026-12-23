@@ -22,14 +22,16 @@ from .errors import InsightError
 from .send_media import send_kind_for_media_kind
 from .parser_engine.models.content import (
     AudioContent,
+    Content,
     FileContent,
-    GraphicsContent,
+    GalleryContent,
     ImageContent,
     LivePhotoContent,
+    PostReferenceContent,
     VideoContent,
 )
 from .parser_engine.models.media import MediaSource
-from .parser_engine.models.result import ParseResult
+from .parser_engine.models.post import Post
 
 if TYPE_CHECKING:
     from .parser_engine.service import ParserService
@@ -54,7 +56,6 @@ _DEFAULT_NAMES = {
     "audio": "audio",
     "file": "file",
     "live_photo": "live_photo",
-    "graphics": "graphics",
 }
 _PRIMARY_KINDS: tuple[tuple[type[Any], str], ...] = (
     (VideoContent, "video"),
@@ -62,7 +63,6 @@ _PRIMARY_KINDS: tuple[tuple[type[Any], str], ...] = (
     (ImageContent, "image"),
     (FileContent, "file"),
     (LivePhotoContent, "live_photo"),
-    (GraphicsContent, "graphics"),
 )
 
 
@@ -79,14 +79,27 @@ class ParseDownloadReport:
         return max(0, self.total - self.attempted)
 
 
-def iter_video_contents(result: ParseResult) -> Iterator[VideoContent]:
-    """Yield video items in a result and its repost chain."""
-    current: ParseResult | None = result
-    while current is not None:
-        for content in current.contents:
-            if isinstance(content, VideoContent):
-                yield content
-        current = current.repost
+def _iter_post_contents(post: Post, seen: set[int] | None = None) -> Iterator[Content]:
+    """Yield leaf contents in reading order, expanding galleries and references."""
+    if seen is None:
+        seen = set()
+    if id(post) in seen:
+        return
+    seen.add(id(post))
+    for content in post.contents or ():
+        if isinstance(content, GalleryContent):
+            yield from content.items
+        elif isinstance(content, PostReferenceContent):
+            yield from _iter_post_contents(content.post, seen)
+        else:
+            yield content
+
+
+def iter_video_contents(result: Post) -> Iterator[VideoContent]:
+    """Yield video items in a post, its galleries, and its referenced posts."""
+    for content in _iter_post_contents(result):
+        if isinstance(content, VideoContent):
+            yield content
 
 
 def _content_kind(content: Any) -> str:
@@ -114,16 +127,18 @@ def _clean_name(value: Any, fallback: str) -> str:
 
 def _display_name(kind: str, content: Any) -> str:
     raw = ""
+    source = getattr(content, "source", None)
     if isinstance(content, FileContent):
-        raw = content.name
+        if isinstance(source, MediaSource):
+            raw = source.download_filename or source.filename or ""
+        if not raw:
+            raw = content.description
     elif isinstance(content, VideoContent):
-        raw = content.title
+        raw = content.title or content.description
     elif isinstance(content, AudioContent):
-        raw = content.title or content.artists
+        raw = content.title or content.description
     elif isinstance(content, ImageContent):
-        raw = content.alt
-    elif isinstance(content, GraphicsContent):
-        raw = content.alt or content.text
+        raw = content.alt or content.description
     raw = raw if isinstance(raw, str) else ""
     return raw.strip()[:200]
 
@@ -142,13 +157,16 @@ def _suffix_for(update_path: Path, content: Any) -> str:
     suffix = update_path.suffix
     if _SAFE_SUFFIX.match(suffix):
         return suffix.lower()
-    fmt = getattr(content, "format", "")
+    source = getattr(content, "source", None)
+    fmt = getattr(source, "format", "") if source is not None else ""
     if isinstance(fmt, str) and _SAFE_FORMAT.match(fmt):
         return f".{fmt.lower()}"
-    if isinstance(content, FileContent) and isinstance(content.name, str):
-        name_suffix = Path(content.name).suffix
-        if _SAFE_SUFFIX.match(name_suffix):
-            return name_suffix.lower()
+    if isinstance(content, FileContent) and isinstance(source, MediaSource):
+        name = source.download_filename or source.filename
+        if isinstance(name, str):
+            name_suffix = Path(name).suffix
+            if _SAFE_SUFFIX.match(name_suffix):
+                return name_suffix.lower()
     return ".bin"
 
 
@@ -160,35 +178,30 @@ class _PrimaryMedia:
     display_name: str
 
 
-def _collect_primary_media(result: ParseResult) -> list[_PrimaryMedia]:
+def _collect_primary_media(result: Post) -> list[_PrimaryMedia]:
     unique: dict[int, _PrimaryMedia] = {}
-    current: ParseResult | None = result
-    while current is not None:
-        for content in current.contents:
-            kind = _content_kind(content)
-            if not kind:
-                continue
-            try:
-                origin = content.origin
-            except Exception:
-                continue
-            if not isinstance(origin, MediaSource):
-                continue
-            key = id(origin)
-            if key in unique:
-                continue
-            unique[key] = _PrimaryMedia(
-                origin=origin,
-                content=content,
-                kind=kind,
-                display_name=_display_name(kind, content),
-            )
-        current = current.repost
+    for content in _iter_post_contents(result):
+        kind = _content_kind(content)
+        if not kind:
+            continue
+        source = getattr(content, "source", None)
+        if not isinstance(source, MediaSource):
+            continue
+        origin = source.origin
+        key = id(origin)
+        if key in unique:
+            continue
+        unique[key] = _PrimaryMedia(
+            origin=origin,
+            content=content,
+            kind=kind,
+            display_name=_display_name(kind, content),
+        )
     return list(unique.values())
 
 
 def select_send_media(
-    result: ParseResult, kinds: Iterable[str]
+    result: Post, kinds: Iterable[str]
 ) -> tuple[list[_PrimaryMedia], list[str]]:
     """按请求的发送类型各取第一条主要媒体，返回 (选中项, 缺失类型)。"""
     wanted: list[str] = []
@@ -284,7 +297,6 @@ def _download_error_message(error: BaseException | None) -> str:
 
 async def _download_selected_items(
     service: "ParserService",
-    result: ParseResult,
     selected: list[_PrimaryMedia],
     *,
     download_root: Path,
@@ -305,7 +317,7 @@ async def _download_selected_items(
     records: list[dict[str, Any]] = []
     try:
         sources = [item.origin for item in selected]
-        async with aclosing(service.load_media(result, sources=sources, timeout=timeout)) as updates:
+        async with aclosing(service.load_media(sources=sources, timeout=timeout)) as updates:
             async for update in updates:
                 item = mapping.get(id(update.source))
                 if item is None:
@@ -372,7 +384,7 @@ async def _download_selected_items(
 
 async def download_primary_media(
     service: "ParserService",
-    result: ParseResult,
+    result: Post,
     *,
     download_root: Path,
     timeout: float | None = None,
@@ -395,7 +407,6 @@ async def download_primary_media(
         return report
     report.records = await _download_selected_items(
         service,
-        result,
         selected,
         download_root=download_root,
         timeout=timeout,
@@ -405,7 +416,7 @@ async def download_primary_media(
 
 async def download_send_media(
     service: "ParserService",
-    result: ParseResult,
+    result: Post,
     kinds: Iterable[str],
     *,
     download_root: Path,
@@ -420,7 +431,6 @@ async def download_send_media(
         return report, missing
     report.records = await _download_selected_items(
         service,
-        result,
         selected,
         download_root=download_root,
         timeout=timeout,

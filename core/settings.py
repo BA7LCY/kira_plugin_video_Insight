@@ -152,7 +152,7 @@ class Settings:
     vision_timeout_sec: float = 1800.0
     vision_verify_ssl: bool = True
 
-    # Link parser (astrbot_plugin_parser v2.2.8 engine, tool-only).
+    # Link parser (astrbot_plugin_parser v2.4.2 engine, tool-only).
     parser_platform_settings: dict[str, Any] = field(
         default_factory=default_platform_settings, repr=False
     )
@@ -160,6 +160,8 @@ class Settings:
     parser_proxy: str = field(default="", repr=False)
     parser_max_duration_sec: float = 2700.0
     parser_max_comments: int = 3
+    parser_fetch_comment_replies: bool = False
+    parser_search_count: int = 18
     parser_dedupe_window_sec: int = 300
     parser_qq_video_send_timeout_sec: int = 180
     parser_ttl_hours: int = 72
@@ -167,7 +169,6 @@ class Settings:
 
     # Active search tool (numbered text candidates and optional thumbnail grid).
     search_result_limit: int = 9
-    search_cards_per_row: int = 3
     search_budget_sec: float = 45.0
 
     # Video preprocessing.
@@ -263,7 +264,11 @@ def load_settings(cfg: Any) -> Settings:
         parser_max_duration_sec=_clamped_float(
             parser.get("max_duration_sec"), 2700.0, 10, 7200
         ),
-        parser_max_comments=_clamped_int(parser.get("max_comments"), 3, 0, 20),
+        parser_max_comments=_clamped_int(parser.get("max_comments"), 3, 0, 10),
+        parser_fetch_comment_replies=_bool(
+            parser.get("fetch_comment_replies"), False
+        ),
+        parser_search_count=_clamped_int(parser.get("search_count"), 18, 1, 20),
         parser_dedupe_window_sec=_clamped_int(
             parser.get("dedupe_window_sec"), 300, 0, 600
         ),
@@ -273,7 +278,6 @@ def load_settings(cfg: Any) -> Settings:
         parser_ttl_hours=_clamped_int(parser.get("ttl_hours"), 72, 0, 8760),
         parser_ytdlp_fallback=_bool(parser.get("ytdlp_fallback"), False),
         search_result_limit=_clamped_int(search.get("result_limit"), 9, 1, 18),
-        search_cards_per_row=_clamped_int(search.get("cards_per_row"), 3, 1, 5),
         search_budget_sec=_clamped_float(search.get("budget_sec"), 45.0, 5, 50),
         max_size_mb=_clamped_float(media.get("max_size_mb"), 13.0, 0.5, 512.0),
         compress_max_mb=_clamped_float(media.get("compress_max_mb"), 8.0, 0.2, 512.0),

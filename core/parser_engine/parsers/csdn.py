@@ -1,16 +1,29 @@
-"""Parse the publicly visible body of CSDN blog articles."""
+"""Search and parse public CSDN blog articles."""
 
+import json
 from re import Match, fullmatch
 from typing import ClassVar
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
 from ..config import PluginConfig
 from ..downloaders import AiohttpDownloader
-from ..exception import ContentUnavailableError
-from ..models import Author, ParseResult, Platform, SendGroup, TextContent
+from ..exception import ContentUnavailableError, ParseException
+from ..models import (
+    Author,
+    Comment,
+    Platform,
+    Post,
+)
 from ..utils.article import article_contents
+from ..utils.comments import (
+    comment_media_url,
+    fetch_comment_json,
+    html_comment_content,
+    parse_comment_count,
+)
+from ..utils.url import is_trusted_https_url
 from ..utils.webpage import fetch_public_page
 from .base import BaseParser, handle
 
@@ -20,24 +33,103 @@ class CSDNParser(BaseParser):
 
     platform: ClassVar[Platform] = Platform("csdn", "CSDN")
     ARTICLE_PATH = r"/(?P<account>[\w-]+)/article/details/(?P<id>[1-9]\d{0,18})/?"
+    IMAGE_HOSTS = ("csdnimg.cn",)
 
     def __init__(self, config: PluginConfig):
         super().__init__(config)
         self.downloader = AiohttpDownloader(config, proxy=self.proxy)
         self._resources.push_async_callback(self.downloader.close)
 
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[Post]:
+        """Search the public CSDN blog index.
+
+        Args:
+            keyword: Text to search for.
+            page: One-based result page.
+            count: Requested page size.
+
+        Returns:
+            Selectable blog articles in CSDN's result order.
+
+        Raises:
+            ParseException: CSDN returns an invalid search response.
+        """
+        keyword = keyword.strip()
+        if not keyword or count < 1:
+            return []
+
+        query = urlencode({"q": keyword, "t": "blog", "p": max(1, page), "ps": count})
+        raw, _ = await fetch_public_page(
+            self.session,
+            f"https://so.csdn.net/api/v3/search?{query}",
+            ("so.csdn.net",),
+            headers={"Accept": "application/json"},
+        )
+        try:
+            payload = json.loads(raw)
+        except (ValueError, RecursionError) as exc:
+            raise ParseException("CSDN 搜索响应无效") from exc
+        if not isinstance(payload, dict) or not isinstance(
+            rows := payload.get("result_vos"), list
+        ):
+            raise ParseException("CSDN 搜索响应无效")
+
+        results = []
+        seen = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            url = row.get("url")
+            title = row.get("title")
+            if not isinstance(url, str) or not isinstance(title, str):
+                continue
+            if not is_trusted_https_url(url, ("blog.csdn.net",)):
+                continue
+            parsed = urlsplit(url)
+            route = fullmatch(self.ARTICLE_PATH, parsed.path)
+            if (
+                parsed.hostname != "blog.csdn.net"
+                or route is None
+                or route["id"] in seen
+            ):
+                continue
+            title = BeautifulSoup(title, "html.parser").get_text().strip()
+            if not title:
+                continue
+            author = row.get("author")
+            description = row.get("description")
+            results.append(
+                Post(
+                    platform=self.platform,
+                    contents=None,
+                    source_id=route["id"],
+                    title=title,
+                    url=f"https://blog.csdn.net{parsed.path.rstrip('/')}",
+                    author=Author(author.strip())
+                    if isinstance(author, str) and author.strip()
+                    else None,
+                    summary=BeautifulSoup(description, "html.parser").get_text().strip()
+                    if isinstance(description, str)
+                    else "",
+                )
+            )
+            seen.add(route["id"])
+        return results
+
     @handle(
         "blog.csdn.net/",
         rf"(?<![\w.@/-])https?://blog\.csdn\.net{ARTICLE_PATH}(?=$|[\s?#<>\])，。！？])",
     )
-    async def _parse_article(self, searched: Match[str]) -> ParseResult:
+    async def _parse_article(self, searched: Match[str]) -> Post:
         """Read the article body and exclude page controls from the preview.
 
         Args:
             searched: The matched CSDN article URL.
 
         Returns:
-            The article and its text and images in reading order.
+            The article and its text, code blocks, tables, and images in reading order.
         """
         account, article_id = searched.group("account", "id")
         url = f"https://blog.csdn.net/{account}/article/details/{article_id}"
@@ -65,21 +157,77 @@ class CSDNParser(BaseParser):
             ".hljs-button, .code-toolbar > .toolbar, .hide-article-box, .recommend-box"
         ):
             node.decompose()
-        contents = article_contents(body, final_url, ("csdnimg.cn",), self.downloader)
+        contents = article_contents(
+            body,
+            final_url,
+            self.IMAGE_HOSTS,
+            self.downloader,
+            markdown=True,
+            preserve_links=True,
+        )
         if not contents:
             raise ContentUnavailableError("CSDN 文章正文为空")
         title = heading.get_text(strip=True)
         author_node = page.select_one(".article-info-box .follow-nickName")
         author = author_node.get_text(strip=True) if author_node else account
-        return self.result(
+        comments, comment_count = await self._fetch_comments(article_id, final_url)
+        return Post(
+            platform=self.platform,
+            source_id=article_id,
             url=final_url,
             title=title,
-            author=Author(author),
-            text="\n".join(
-                item.text for item in contents if isinstance(item, TextContent)
-            ),
+            author=Author(author, profile_url=f"https://blog.csdn.net/{account}"),
             contents=contents,
-            send_groups=[
-                SendGroup(contents=[TextContent(title), *contents], render_card=False)
-            ],
+            comments=comments,
+            comment_count=comment_count,
         )
+
+    async def _fetch_comments(
+        self, article_id: str, url: str
+    ) -> tuple[list[Comment], int | None]:
+        limit = self.cfg.collection.max_comments
+        if limit <= 0:
+            return [], None
+
+        payload = await fetch_comment_json(
+            self.session,
+            f"https://blog.csdn.net/phoenix/web/v1/comment/list/{article_id}",
+            "POST",
+            params={"page": 1, "size": limit, "fold": "unfold", "commentId": ""},
+            headers={"Referer": url},
+        )
+        data = payload.get("data")
+        if payload.get("code") != 200 or not isinstance(data, dict):
+            return [], None
+
+        total = parse_comment_count(data.get("count"))
+        rows = data.get("list")
+        if not isinstance(rows, list):
+            return [], total
+
+        comments = []
+        for entry in rows:
+            match entry:
+                case {"info": {"content": str(html)} as row}:
+                    contents = html_comment_content(
+                        html, url, self.IMAGE_HOSTS, self.downloader
+                    )
+                    if not contents:
+                        continue
+                    author = row.get("nickName")
+                    if not isinstance(author, str) or not author.strip():
+                        author = row.get("userName")
+                    avatar_url = comment_media_url(row.get("avatar"), self.IMAGE_HOSTS)
+                    comments.append(
+                        Comment(
+                            author=author.strip() if isinstance(author, str) else "",
+                            contents=contents,
+                            like_count=parse_comment_count(row.get("digg")),
+                            avatar=self.downloader.download(
+                                avatar_url, default_suffix=".jpg"
+                            )
+                            if avatar_url
+                            else None,
+                        )
+                    )
+        return comments, total

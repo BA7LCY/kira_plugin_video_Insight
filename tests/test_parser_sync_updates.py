@@ -11,9 +11,11 @@ import pytest
 from _parser_support import FakeResponse, FakeSession, make_engine_config
 from video_insight_plugin.core.parser_engine.downloaders.ytdlp import YtDlpDownloader
 from video_insight_plugin.core.parser_engine.models import (
+    GalleryContent,
     ImageContent,
     LivePhotoContent,
     MediaSource,
+    TextContent,
 )
 from video_insight_plugin.core.parser_engine.parsers.kuaishou import KuaiShouParser
 from video_insight_plugin.core.parser_engine.parsers.qzone import QZoneParser
@@ -75,9 +77,9 @@ def test_kuaishou_single_live_photo_uses_original_cover(tmp_path, monkeypatch):
 
         assert [type(item) for item in result.contents] == [LivePhotoContent]
         item = result.contents[0]
-        assert item.url == clip
+        assert item.source.url == clip
         assert isinstance(item.preview, ImageContent)
-        assert item.preview.url == cover
+        assert item.preview.source.url == cover
         assert item.preview.dimensions == (1080, 1440)
         assert len(fake.calls) == 2
         assert fake.calls[0][1] == "https://m.gifshow.com/fw/photo/id"
@@ -147,13 +149,19 @@ def test_kuaishou_live_photo_gallery_matches_clips_in_order(tmp_path, monkeypatc
         finally:
             await parser.close_session()
 
-        assert [type(item) for item in result.contents] == [
+        (gallery,) = result.contents
+        assert isinstance(gallery, GalleryContent)
+        assert [type(item) for item in gallery.items] == [
             LivePhotoContent,
             ImageContent,
             LivePhotoContent,
             ImageContent,
         ]
-        assert [item.url for item in result.live_photo_contents] == [first, third]
+        assert [
+            item.source.url
+            for item in gallery.items
+            if isinstance(item, LivePhotoContent)
+        ] == [first, third]
 
     asyncio.run(scenario())
 
@@ -199,9 +207,11 @@ def test_qzone_share_page_comments_without_onebot(tmp_path):
 
         assert len(fake.calls) == 1
         assert fake.calls[0][1] == QZONE_SHARE_URL
-        assert result.text == "Public update"
+        assert [type(item) for item in result.contents] == [TextContent]
+        assert result.contents[0].text == "Public update"
         assert result.comment_count == 2
-        (comment,) = result.comments
+        comment, second = result.comments
+        assert (second.author, second.text) == ("Charlie", "Second")
         assert (comment.author, comment.text, comment.timestamp) == (
             "Alice",
             "First & best",
@@ -259,7 +269,8 @@ def test_steam_reviews_keep_store_preview(tmp_path, available):
             await parser.close_session()
 
         assert result.title == "Game"
-        assert result.text == "Store description"
+        assert [type(item) for item in result.contents] == [TextContent]
+        assert result.contents[0].text == "Store description"
         assert len(fake.calls) == 2
         method, url, kwargs = fake.calls[1]
         assert method == "GET"
@@ -275,7 +286,8 @@ def test_steam_reviews_keep_store_preview(tmp_path, available):
         }
         if available:
             assert result.comment_count == 42
-            (review,) = result.comments
+            review, second = result.comments
+            assert second.text == "Second review"
             assert (review.author, review.text) == ("Steam 用户", "推荐\nGreat game")
             assert (review.like_count, review.timestamp) == (3, 1700000000)
             (reply,) = review.replies
@@ -330,8 +342,10 @@ def test_steam_developer_avatar_loads_lazily_from_profile(tmp_path):
                 *parser.search_url("https://store.steampowered.com/app/12345/Game/")
             )
             assert result.author is not None and result.author.name == "Studio"
+            assert result.author.avatar is not None
             assert downloads == []
-            path = await result.author.get_avatar_path()
+            assert len(fake.calls) == 1
+            path = await result.author.avatar.get_path()
         finally:
             await parser.close_session()
 
@@ -352,9 +366,14 @@ def test_ytdlp_relaxed_video_uses_network_timeout_and_retries(tmp_path, monkeypa
 
         async def fake_write(url, video_path, options):
             captured.update(options)
+            video_path.write_bytes(b"video")
 
         monkeypatch.setattr(downloader, "_write_video", fake_write)
-        await downloader.download_video_relaxed("https://example.invalid/video.m3u8")
+        source = downloader.download_video_relaxed(
+            "https://example.invalid/video.m3u8"
+        )
+        assert captured == {}
+        await source.get_path()
 
         assert captured["socket_timeout"] == 77.0
         assert captured["retries"] == 4

@@ -45,9 +45,9 @@ def test_default_and_empty_config_enable_34_platforms():
         assert settings.parser_platform_settings_error == ""
         platforms = settings.parser_platform_settings
         assert list(platforms) == list(PLATFORM_DEFAULTS)
-        assert len(platforms) == 36
+        assert len(platforms) == 38
         disabled = {code for code, item in platforms.items() if not item["enable"]}
-        assert disabled == {"qzone", "metube"}
+        assert disabled == {"qzone", "coolapk", "lofter", "metube"}
         for item in platforms.values():
             assert "cookies" not in item
             assert "use_proxy" not in item
@@ -70,14 +70,16 @@ def test_default_platform_values_come_from_engine_defaults():
     assert platforms["bilibili"]["block_pcdn"] is False
     assert platforms["douyin"]["video_quality"] == "auto"
     assert platforms["wechat_article"]["video_quality"] == "720"
-    assert platforms["zhihu"]["card_text_limit"] == 2000
-    assert platforms["allcpp"]["text_max_length"] == 100
-    assert platforms["pixiv"]["max_page"] == 0
+    assert platforms["xiaoheihe"]["use_original_image"] is True
     assert platforms["metube"]["enable"] is False
     assert platforms["metube"]["metube_url"] == "http://127.0.0.1:8081"
+    assert platforms["metube"]["video_quality"] == "720"
+    assert platforms["metube"]["video_codec"] == "h264"
+    assert platforms["metube"]["video_format"] == "mp4"
     assert platforms["metube"]["wait_timeout"] == 600
     assert platforms["qzone"]["enable"] is False
-    assert platforms["qzone"]["send_blue_links"] is False
+    assert platforms["coolapk"]["enable"] is False
+    assert platforms["lofter"]["enable"] is False
     assert platforms["youtube"]["enable"] is True
 
 
@@ -121,20 +123,8 @@ def test_all_platform_advanced_fields_override_defaults():
         },
         "parser_platform_douyin": {"video_quality": "1080"},
         "parser_platform_xiaohongshu": {"video_codec_list": ["HEV"]},
-        "parser_platform_xiaoheihe": {
-            "show_body_text": False,
-            "use_original_image": False,
-            "mixed_layout": False,
-            "video_send_mode": "none",
-        },
-        "parser_platform_zhihu": {"card_text_limit": 0},
-        "parser_platform_wechat_article": {"show_cover": False, "video_quality": "1080"},
-        "parser_platform_qzone": {"send_blue_links": True},
-        "parser_platform_allcpp": {
-            "show_work_content": True,
-            "text_max_length": 0,
-        },
-        "parser_platform_pixiv": {"max_page": 0},
+        "parser_platform_xiaoheihe": {"use_original_image": False},
+        "parser_platform_wechat_article": {"video_quality": "1080"},
         "parser_platform_metube": {
             "metube_url": "https://metube.example.test/base/",
             "video_quality": "best",
@@ -152,17 +142,8 @@ def test_all_platform_advanced_fields_override_defaults():
     assert platforms["bilibili"]["block_pcdn"] is True
     assert platforms["douyin"]["video_quality"] == "1080"
     assert platforms["xiaohongshu"]["video_codec_list"] == ["HEV"]
-    assert platforms["xiaoheihe"]["show_body_text"] is False
     assert platforms["xiaoheihe"]["use_original_image"] is False
-    assert platforms["xiaoheihe"]["mixed_layout"] is False
-    assert platforms["xiaoheihe"]["video_send_mode"] == "none"
-    assert platforms["zhihu"]["card_text_limit"] == 0
-    assert platforms["wechat_article"]["show_cover"] is False
     assert platforms["wechat_article"]["video_quality"] == "1080"
-    assert platforms["qzone"]["send_blue_links"] is True
-    assert platforms["allcpp"]["show_work_content"] is True
-    assert platforms["allcpp"]["text_max_length"] == 0
-    assert platforms["pixiv"]["max_page"] == 0
     assert platforms["metube"]["metube_url"] == "https://metube.example.test/base/"
     assert platforms["metube"]["video_quality"] == "best"
     assert platforms["metube"]["video_codec"] == "av1"
@@ -228,28 +209,8 @@ def test_all_platform_advanced_fields_override_defaults():
             "“避开 PCDN/MCDN 节点”只能是开启或关闭",
         ),
         (
-            {"parser_platform_xiaoheihe": {"video_send_mode": "wrong"}},
-            "“视频保留方式”填了“wrong”",
-        ),
-        (
-            {"parser_platform_zhihu": {"card_text_limit": -1}},
-            "“正文最大字数”填了 -1，超出范围",
-        ),
-        (
-            {"parser_platform_zhihu": {"card_text_limit": "abc"}},
-            "“正文最大字数”必须是整数",
-        ),
-        (
-            {"parser_platform_zhihu": {"card_text_limit": True}},
-            "“正文最大字数”必须是整数",
-        ),
-        (
-            {"parser_platform_allcpp": {"text_max_length": -5}},
-            "“图文正文最大字数”填了 -5，超出范围",
-        ),
-        (
-            {"parser_platform_pixiv": {"max_page": -1}},
-            "“漫画最多解析页数”填了 -1，超出范围",
+            {"parser_platform_xiaoheihe": {"use_original_image": "maybe"}},
+            "“取原图”只能是开启或关闭",
         ),
         (
             {"parser_platform_metube": {"wait_timeout": 59}},
@@ -290,19 +251,17 @@ def test_multiple_form_errors_are_joined():
         assert fragment in error
 
 
-def test_blank_advanced_field_uses_default_but_zero_and_false_are_kept():
+def test_blank_advanced_field_uses_default_but_false_is_kept():
     platforms, error = _build(
         {
             "parser_platform_bilibili": {"video_quality": "  "},
-            "parser_platform_zhihu": {"card_text_limit": 0},
-            "parser_platform_qzone": {"send_blue_links": False},
+            "parser_platform_xiaoheihe": {"use_original_image": False},
             "parser_platform_metube": {"delete_after_fetch": False},
         }
     )
     assert error == ""
     assert platforms["bilibili"]["video_quality"] == "_720P"
-    assert platforms["zhihu"]["card_text_limit"] == 0
-    assert platforms["qzone"]["send_blue_links"] is False
+    assert platforms["xiaoheihe"]["use_original_image"] is False
     assert platforms["metube"]["delete_after_fetch"] is False
 
 
@@ -358,7 +317,7 @@ def test_schema_metadata_matches_form_specs():
 
     parser_fields = schema[PARSER_SECTION_KEY]["fields"]
     labels = list(PLATFORM_LABEL_OPTIONS)
-    assert len(labels) == 36
+    assert len(labels) == 38
     for key in ("disabled_platforms", "no_proxy_platforms"):
         spec = parser_fields[key]
         assert spec["type"] == "multi_select"
@@ -368,7 +327,12 @@ def test_schema_metadata_matches_form_specs():
         DEFAULT_DISABLED_LABELS
     )
     assert parser_fields["no_proxy_platforms"]["default"] == []
-    assert parser_fields["disabled_platforms"]["default"] == ["QQ空间", "油管(Metube)"]
+    assert parser_fields["disabled_platforms"]["default"] == [
+        "QQ空间",
+        "酷安",
+        "老福特",
+        "油管(Metube)",
+    ]
 
     cookie_section = schema[COOKIE_SECTION_KEY]
     assert list(cookie_section["fields"]) == list(COOKIE_PLATFORMS)
@@ -429,9 +393,9 @@ def test_form_selection_cookies_and_proxy_reach_running_parser(tmp_path, ffmpeg_
             assert plugin._parser_error == ""
             assert plugin._parser is not None
             platforms = plugin._parser.platforms()
-            assert len(platforms) == 33
+            assert len(platforms) == 35
             assert {"bilibili", "qzone", "metube"}.isdisjoint(platforms)
-            assert "youtube" in platforms
+            assert {"coolapk", "lofter", "youtube"} <= set(platforms)
 
             parser_config = plugin._parser._config
             assert parser_config.network.proxy == "http://127.0.0.1:7890"

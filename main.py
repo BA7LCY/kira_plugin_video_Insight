@@ -24,7 +24,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import nullcontext
+from contextlib import aclosing, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -80,9 +80,9 @@ from .core.parse_output import (
 )
 from .core.parser_engine.compat import set_logger_sink
 from .core.parser_engine.config import (
+    CollectionConfig,
     NetworkConfig,
     ParserConfigError,
-    ParseRules,
     PluginConfig,
     SendConfig,
     build_parser_config,
@@ -109,7 +109,6 @@ from .core.search_history import (
 )
 from .core.search_output import build_search_candidates, format_search_tool_result
 from .core.search_renderer import (
-    SearchCandidateRenderer,
     SearchCardDiagnostics,
     ThumbnailLoadError,
     host_from_url,
@@ -160,6 +159,7 @@ from .core.video_sessions import VideoSession, VideoSessionStore
 from .core.vision import VisionClient
 
 if TYPE_CHECKING:
+    from .core.parser_engine.models import Post
     from .core.parser_engine.service import ParserService
     from .core.parser_web import ParserWebController
 
@@ -172,6 +172,7 @@ MAX_QUESTION_CHARS = 1000
 MAX_SEARCH_KEYWORD_CHARS = 200
 MAX_SEARCH_PLATFORM_CHARS = 64
 SEARCH_CARD_FILE_NAME = "search_candidates.jpg"
+MAX_SEARCH_THUMBNAIL_BYTES = 5 * 1024 * 1024
 SEARCH_CARD_CAPTION = "搜索候选缩略图"
 _SEARCH_CARD_MIN_LEFT_SEC = 0.05
 PARSE_RESULT_MAX_CHARS = 16000
@@ -721,8 +722,12 @@ class VideoInsightPlugin(BasePlugin):
                     download_timeout=self.settings.download_timeout_sec,
                     proxy=proxy,
                 ),
-                rules=ParseRules(max_comments=self.settings.parser_max_comments),
-                send=SendConfig(render_card=False),
+                collection=CollectionConfig(
+                    max_comments=self.settings.parser_max_comments,
+                    fetch_comment_replies=self.settings.parser_fetch_comment_replies,
+                    search_count=self.settings.parser_search_count,
+                ),
+                send=SendConfig(),
                 max_duration=self.settings.parser_max_duration_sec,
                 max_size=self.settings.max_download_bytes,
                 context=None,
@@ -805,7 +810,7 @@ class VideoInsightPlugin(BasePlugin):
 
     async def _parse_unmatched_link(
         self, text: str, platform: str
-    ) -> "ParseResult | None":
+    ) -> "Post | None":
         """解析平台解析器未命中的链接：直链媒体、HLS/DASH 或可选 yt-dlp 兜底。"""
         plugin_config = self._parser_plugin_config
         if plugin_config is None or self._http is None or self._parser is None:
@@ -2812,22 +2817,40 @@ class VideoInsightPlugin(BasePlugin):
         deadline: float,
         diagnostics: SearchCardDiagnostics,
     ) -> bytes:
-        """加载并校验候选封面，生成编号卡片网格；缺封面时画纯文字卡片。"""
-        loop = asyncio.get_running_loop()
-        renderer = SearchCandidateRenderer(
-            cards_per_row=int(self.settings.search_cards_per_row),
-            logger=logger,
+        """加载候选封面和头像，再交给上游 Blitz 渲染候选卡。"""
+        plugin_config = self._parser_plugin_config
+        if plugin_config is None:
+            raise RuntimeError("解析器配置尚未就绪")
+        # Blitz 渲染依赖只在解析器可用时需要，避免缺少可选依赖时阻止插件加载。
+        from .core.parser_engine.renderer.images import read_image
+        from .core.search_renderer import (
+            SearchCandidateRenderer,
+            sanitize_thumbnail_reason,
         )
 
-        async def load_thumbnail(result: Any) -> Path:
-            url = str(getattr(result, "thumbnail", "") or "").strip()
+        loop = asyncio.get_running_loop()
+        renderer = SearchCandidateRenderer(plugin_config)
+        candidates = {
+            index: post for index, post in enumerate(results, start=1)
+        }
+        thumbnails: dict[Any, Path] = {}
+        semaphore = asyncio.Semaphore(8)
+
+        async def fetch_thumbnail(
+            source: Any, *, size: tuple[int, int], label: str
+        ) -> Path:
+            url = str(getattr(source, "url", "") or "").strip()
             host = host_from_url(url)
             if not url:
-                raise ThumbnailLoadError("no_thumbnail", "候选没有缩略图地址", host=host)
+                raise ThumbnailLoadError(
+                    "no_thumbnail", f"{label}没有缩略图地址", host=host
+                )
             http = self._http
             if http is None:
-                raise ThumbnailLoadError("safe_http", "网络校验组件未就绪", host=host)
-            # 封面与其它外部链接一样先做 URL/SSRF 校验；失败时记录阶段诊断。
+                raise ThumbnailLoadError(
+                    "safe_http", "网络校验组件未就绪", host=host
+                )
+            # 封面和头像与其它外部链接一样先做 URL/SSRF 校验；失败时记录阶段诊断。
             try:
                 await http.check_url(url)
             except Exception as exc:
@@ -2842,7 +2865,10 @@ class VideoInsightPlugin(BasePlugin):
                     "download", "候选图剩余等待时间不足", host=host
                 )
             try:
-                update = await parser.load_search_thumbnail(result, timeout=remaining)
+                async with aclosing(
+                    parser.load_media(sources=(source,), timeout=remaining)
+                ) as updates:
+                    update = await anext(updates, None)
             except Exception as exc:
                 raise ThumbnailLoadError(
                     "download",
@@ -2850,7 +2876,9 @@ class VideoInsightPlugin(BasePlugin):
                     host=host,
                 ) from exc
             if update is None:
-                raise ThumbnailLoadError("no_thumbnail", "没有可用的缩略图来源", host=host)
+                raise ThumbnailLoadError(
+                    "no_thumbnail", "没有可用的缩略图来源", host=host
+                )
             update_error = getattr(update, "error", None)
             if update_error is not None:
                 if isinstance(update_error, BaseException):
@@ -2861,18 +2889,106 @@ class VideoInsightPlugin(BasePlugin):
                 else:
                     reason = str(update_error)
                 raise ThumbnailLoadError("download", reason, host=host)
-            path = getattr(update, "path", None)
-            if path is None:
+            path_value = getattr(update, "path", None)
+            if path_value is None:
                 raise ThumbnailLoadError(
                     "download", "缩略图下载结果缺少本地文件", host=host
                 )
-            return Path(path)
+            path = Path(path_value)
+            try:
+                if path.stat().st_size > MAX_SEARCH_THUMBNAIL_BYTES:
+                    raise ThumbnailLoadError(
+                        "decode", "Thumbnail exceeds the size limit", host=host
+                    )
+                await asyncio.to_thread(read_image, path, size)
+            except ThumbnailLoadError:
+                raise
+            except Exception as exc:
+                raise ThumbnailLoadError(
+                    "decode",
+                    f"{type(exc).__name__}: {self._short_error(exc, 240)}",
+                    host=host,
+                ) from exc
+            return path
 
-        return await renderer.render_with_diagnostics(
-            list(results),
-            thumbnail_loader=load_thumbnail,
-            diagnostics=diagnostics,
-        )
+        cover_sources: dict[int, Any] = {}
+        for index, post in candidates.items():
+            cover = getattr(post, "cover", None)
+            source = getattr(cover, "source", None) if cover is not None else None
+            if source is not None:
+                cover_sources[index] = source
+        failures: dict[int, tuple[str, str, str]] = {}
+        loaded_cover_indexes: set[int] = set()
+
+        async def load_cover(index: int, source: Any) -> None:
+            host = host_from_url(getattr(source, "url", ""))
+            async with semaphore:
+                try:
+                    path = await fetch_thumbnail(
+                        source, size=(1024, 1024), label="封面"
+                    )
+                except ThumbnailLoadError as exc:
+                    failures[index] = (exc.stage, exc.reason, exc.host or host)
+                except Exception as exc:
+                    failures[index] = (
+                        "download",
+                        sanitize_thumbnail_reason(f"{type(exc).__name__}: {exc}"),
+                        host,
+                    )
+                else:
+                    thumbnails[source] = path
+                    loaded_cover_indexes.add(index)
+
+        if cover_sources:
+            await asyncio.gather(
+                *(
+                    load_cover(index, source)
+                    for index, source in cover_sources.items()
+                )
+            )
+        for index in candidates:
+            if index in loaded_cover_indexes:
+                continue
+            if index not in cover_sources:
+                diagnostics.record_cover_failure(
+                    "no_thumbnail", "候选没有缩略图地址"
+                )
+                continue
+            stage, reason, host = failures.get(
+                index, ("download", "缩略图没有加载成功", "")
+            )
+            diagnostics.record_cover_failure(stage, reason, host=host)
+        diagnostics.candidate_count = len(candidates)
+        diagnostics.covers_loaded = len(loaded_cover_indexes)
+        diagnostics.covers_failed = len(candidates) - len(loaded_cover_indexes)
+
+        async def load_avatar(post: Any) -> None:
+            author = getattr(post, "author", None)
+            source = getattr(author, "avatar", None) if author is not None else None
+            if (
+                source is None
+                or not str(getattr(author, "name", "") or "").strip()
+                or source in thumbnails
+            ):
+                return
+            async with semaphore:
+                if source in thumbnails:
+                    return
+                try:
+                    path = await fetch_thumbnail(
+                        source, size=(64, 64), label="头像"
+                    )
+                except Exception as exc:
+                    logger.debug(
+                        "Video Insight search avatar load failed: %s: %s",
+                        type(exc).__name__,
+                        self._short_error(exc, 160),
+                    )
+                else:
+                    thumbnails[source] = path
+
+        await asyncio.gather(*(load_avatar(post) for post in candidates.values()))
+        return await renderer.render(candidates, thumbnails=thumbnails)
 
     async def _submit_parse_link_send(
         self,
@@ -3491,7 +3607,7 @@ class VideoInsightPlugin(BasePlugin):
         platform = getattr(getattr(result, "platform", None), "name", "")
         if platform != "bilibili":
             return
-        candidates = [item for item in iter_video_contents(result) if not item.url]
+        candidates = [item for item in iter_video_contents(result) if not item.source.url]
         if not candidates:
             return
         if len(candidates) > 1:
@@ -3533,7 +3649,7 @@ class VideoInsightPlugin(BasePlugin):
             notes.append(f"未能补全 B 站直链：{exc}。可改用 download=true 下载。")
             return
         try:
-            candidates[0].url = direct_url
+            candidates[0].source.url = direct_url
         except Exception as exc:
             logger.warning(
                 "Video Insight Bilibili direct-link assignment failed: %s",
@@ -4747,7 +4863,10 @@ class VideoInsightPlugin(BasePlugin):
         try:
             controller = self._require_parser_web()
             return JSONResponse(
-                await controller.search_thumbnail(request.query_params.get("id", ""))
+                await controller.search_thumbnail(
+                    request.query_params.get("id", ""),
+                    request.query_params.get("kind", "cover"),
+                )
             )
         except ParserWebError as exc:
             return self._parser_web_error(exc)

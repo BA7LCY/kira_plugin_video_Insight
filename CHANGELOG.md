@@ -1,5 +1,30 @@
 # 更新日志
 
+## [1.1.0] - 2026-12-24
+
+同步 astrbot_plugin_parser v2.4.2（main 提交 74b7265）的解析引擎、平台解析器、数据模型、搜索与解析 WebUI，将搜索候选卡改为上游 Blitz 渲染，并保留 KiraAI 的主动工具形态。
+
+### 新增
+
+- **解析平台扩到 38 个**：新增酷安公开动态（图文、首屏评论、楼中楼与评论内置表情）和老福特公开图文/视频解析，二者默认关闭、可在配置或解析页启用；默认仍启用 34 个。油管(Metube)因与 YouTube 共享链接关键词，保持默认关闭。
+- **统一 Post 数据模型与输出结构**：`parse_link` 返回标题、摘要、作者对象（含头像、简介、主页与来源 ID）、标签、时间、互动计数、近似计数和媒体直链，正文支持文本、Markdown、链接、图片、贴图、实况照片、音频、视频、文件、图集、直播间、投票及转发/引用/嵌入作品；视频可带章节与字幕轨，评论保留总数、楼中楼、置顶、回复对象与配图等内容。`search_media` 的候选也改用同一模型。
+- **Blitz 搜索候选卡**：`search_media` 候选卡改由上游 `SearchCandidateRenderer` 与 Jinja2 主题模板渲染，新增 `resources/themes/default/search.html`、`search.css` 和字体资源；候选卡支持封面、作者头像、播放/点赞统计（只显示大于 0 的值）、时长和文字摘要。上游 `PostCardRenderer`、卡片模板与主题资源一并移植备用，但本插件不移植聊天发送器，不发送解析结果信息卡。
+- **解析相关新依赖**：`blitz-py`、`jinja2`、`markdown-it-py`、`markdownify` 写入 `requirements.txt`，第三方来源与许可见 `THIRD_PARTY_NOTICES.md`。
+- **解析 WebUI 同步**：`views/parser/` 更新上游前端脚本（新增 `api.js`、原 `platform-management.js` 更名为 `platforms.js`、新增酷安图标）和上游词典；搜索结果接口使用候选 ID 与封面/头像类型，解析支持直接解析搜索候选，控制器保留本插件预览令牌与鉴权适配。
+- **内容采集与搜索数量配置**：`section_parser` 新增 `fetch_comment_replies`（默认关闭，为 Pixiv、CPP 补取楼中楼）和 `search_count`（默认 18）；`max_comments` 下推到平台请求阶段。
+
+### 变更
+
+- 解析页面与引擎去掉旧的平台高级项：小黑盒的 `show_body_text`/`mixed_layout`/`video_send_mode`、知乎的 `card_text_limit`、微信公众号的 `show_cover`、QQ空间的 `send_blue_links`、CPP 的 `show_work_content`/`text_max_length`、Pixiv 的 `max_page`；旧配置键不会自动迁移。保留当前平台高级项：B站画质/编码/线路、抖音清晰度上限、小红书/ TikTok 编码列表、小黑盒取原图、微信公众号清晰度以及 Metube 的连接选项。
+- `section_search` 删除 `cards_per_row`（主题自行决定列数），保留 `result_limit` 与 `budget_sec`。
+- 搜索候选卡的封面失败规则跟随上游：只有全部候选都没有封面时才显示纯文字卡；有封面但缩略图缺失、下载失败或无法解码时，模板保留灰色占位，不影响候选卡生成与发送。
+- 解析 WebUI 搜索、解析与缩略图接口改用上游的候选 ID 流程；本插件仍不提供上游的跨插件服务、聊天命令、被动解析与等待选择。
+
+### 修复
+
+- 同步上游 v2.4.1/v2.4.2 的平台解析修复，包括 Markdown 链接与图片替代文字、微博链接图标、抖音视频时长、视频号互动统计和评论标题显示条件等。
+- `parse_link` 为 B 站补充单文件直链时改用新模型的 `MediaSource.url`，修复升级后补链失败的问题；测试同步迁移到 `Post` 模型与新 `load_media` 签名。
+
 ## [1.0.0] - 2026-12-22
 
 当前正式版。整合正式版前的全部迭代，新增与 astrbot_plugin_parser 原版一致的解析 WebUI，并精简工具说明。

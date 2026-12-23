@@ -24,8 +24,9 @@ from .parser_engine.models import (
     AudioContent,
     Author,
     MediaSource,
-    ParseResult,
     Platform,
+    Post,
+    TextContent,
     VideoContent,
 )
 from .security import (
@@ -427,8 +428,8 @@ def build_direct_media_result(
     max_duration_sec: float,
     ffmpeg_path: str = "",
     logger: Any = None,
-) -> ParseResult:
-    """把直链探测结果构造成解析引擎可下载的 ParseResult。"""
+) -> Post:
+    """把直链探测结果构造成解析引擎可下载的 Post。"""
     loader = _direct_loader(
         http=http,
         url=url,
@@ -444,20 +445,10 @@ def build_direct_media_result(
     title = _AUDIO_TITLE if probe.media_kind == "audio" else _VIDEO_TITLE
     content: Any
     if probe.media_kind == "audio":
-        content = AudioContent(
-            source=source,
-            title=title,
-            format=_format_from_probe(probe),
-            size=probe.size_bytes,
-        )
+        content = AudioContent(source=source, title=title)
     else:
-        content = VideoContent(
-            source=source,
-            title=title,
-            format=_format_from_probe(probe),
-            size=probe.size_bytes,
-        )
-    return ParseResult(
+        content = VideoContent(source=source, title=title)
+    return Post(
         platform=_DIRECT_PLATFORM,
         title=title,
         url=url,
@@ -532,6 +523,7 @@ def _wrap_video_source(
     logger: Any,
 ) -> MediaSource:
     plan = source.plan
+    filename = source.filename
 
     async def load() -> Path:
         path = await source.get_path()
@@ -544,7 +536,7 @@ def _wrap_video_source(
         )
         return path
 
-    return MediaSource.from_url("", load, plan=plan)
+    return MediaSource.from_url("", load, filename=filename, plan=plan)
 
 
 async def _parse_with_ytdlp(
@@ -555,7 +547,7 @@ async def _parse_with_ytdlp(
     max_duration_sec: float,
     ffmpeg_path: str,
     logger: Any,
-) -> ParseResult:
+) -> Post:
     try:
         raw = await downloader.extract_raw(url, no_warnings=True)
     except Exception as exc:
@@ -604,16 +596,18 @@ async def _parse_with_ytdlp(
         source=wrapped,
         title=title,
         duration=duration,
-        format="mp4",
     )
-    return ParseResult(
+    contents: list[Any] = []
+    if description:
+        contents.append(TextContent(text=description))
+    contents.append(content)
+    return Post(
         platform=_YTDLP_PLATFORM,
         author=author,
         title=title,
-        text=description,
         timestamp=timestamp,
         url=url,
-        contents=[content],
+        contents=contents,
     )
 
 
@@ -631,7 +625,7 @@ async def parse_unmatched_link(
     ffmpeg_path: str,
     temp_dir: Path,
     logger: Any = None,
-) -> ParseResult | None:
+) -> Post | None:
     """在平台解析器未命中时尝试直链媒体、HLS/DASH 和可选的 yt-dlp 兜底。
 
     返回 None 表示继续沿用“未找到平台解析器”的原有错误，不改变调用方的

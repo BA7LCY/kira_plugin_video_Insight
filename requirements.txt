@@ -1,5 +1,5 @@
 # Video Insight 运行依赖（由 KiraAI 自动安装，或在 KiraAI 的 Python 环境手动安装）。
-# KiraAI 3.5.0 自带其中一部分包；这里完整列出，保证解析引擎的 36 个平台可导入。
+# KiraAI 3.5.0 自带其中一部分包；这里完整列出，保证解析引擎的 38 个平台与 Blitz 卡片渲染可导入。
 # 解析引擎沿用上游代码，需要 Python 3.12+（上游使用 PEP 695 泛型与 type 别名、asyncio.timeout 等语法）；
 # 不再保留 Python 3.10/3.11 兼容层，也不再按 Python 版本区分 yt-dlp 范围。
 
@@ -8,10 +8,14 @@ aiofiles>=23.2.1
 apilmoji>=0.3,<1
 beautifulsoup4>=4.12
 bilibili-api-python>=17.4.1,<18
+blitz-py>=0.8.1,<0.9
 curl_cffi>=0.13,<0.15
 gallery-dl>=1.31.2
 httpx>=0.28.0
+jinja2>=3.1.0
 json5>=0.9,<1
+markdown-it-py>=4,<5
+markdownify>=1.2.3,<2
 msgspec>=0.20,<1
 Pillow>=10.0.0
 qrcode>=7.4.2

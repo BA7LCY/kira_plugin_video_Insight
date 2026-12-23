@@ -1,4 +1,4 @@
-"""Tests for downloading parsed primary media into the plugin data directory."""
+"""测试把解析结果的主要媒体下载到插件数据目录。"""
 
 from __future__ import annotations
 
@@ -18,8 +18,9 @@ from video_insight_plugin.core.parser_engine.models import (
     LinkContent,
     MediaSource,
     MediaUpdate,
-    ParseResult,
     Platform,
+    Post,
+    PostReferenceContent,
     StickerContent,
     TextContent,
     VideoContent,
@@ -35,7 +36,7 @@ def _source(url: str = "") -> MediaSource:
 
 
 class FakeMediaService:
-    """Async-generator service double that records load_media calls."""
+    """记录 load_media 调用的异步生成器服务替身。"""
 
     def __init__(self, updates=(), *, block_after_updates: bool = False) -> None:
         self._updates = list(updates)
@@ -43,10 +44,9 @@ class FakeMediaService:
         self.load_calls: list[dict] = []
         self.blocked = asyncio.Event()
 
-    async def load_media(self, result, *, sources=None, timeout=None):
+    async def load_media(self, *, sources=None, timeout=None):
         self.load_calls.append(
             {
-                "result": result,
                 "sources": list(sources or []),
                 "timeout": timeout,
             }
@@ -61,13 +61,20 @@ class FakeMediaService:
 def test_iter_video_contents_walks_contents_and_reposts():
     first = VideoContent(_source(url="https://example.test/1.mp4"))
     second = VideoContent(_source(url="https://example.test/2.mp4"))
-    result = ParseResult(
+    result = Post(
         platform=Platform("douyin", "抖音"),
-        contents=[TextContent("文字"), first],
-        repost=ParseResult(
-            platform=Platform("weibo", "微博"),
-            contents=[second],
-        ),
+        contents=[
+            TextContent("文字"),
+            first,
+            # 旧模型的 repost 字段改为内容列表中的转发引用。
+            PostReferenceContent(
+                Post(
+                    platform=Platform("weibo", "微博"),
+                    contents=[second],
+                ),
+                relation="repost",
+            ),
+        ],
     )
 
     found = list(iter_video_contents(result))
@@ -80,28 +87,29 @@ def test_iter_video_contents_walks_contents_and_reposts():
 def test_download_primary_media_saves_only_unique_primary_media(tmp_path):
     async def scenario():
         video_source = _source(url="https://example.test/v.mp4")
+        video_source.format = "mp4"
         cover = _source(url="https://example.test/cover.jpg")
         image_source = _source(url="https://example.test/a.jpg")
+        image_source.format = "jpg"
         sticker_source = _source(url="https://example.test/sticker.png")
         avatar = _source(url="https://example.test/avatar.jpg")
         preview = _source(url="https://example.test/link.jpg")
-        result = ParseResult(
+        result = Post(
             platform=Platform("douyin", "抖音"),
             author=Author("作者", avatar=avatar),
             title="帖子",
             contents=[
-                VideoContent(
-                    video_source, cover=cover, title="视频标题", format="mp4"
-                ),
-                ImageContent(image_source, alt="配图", format="jpg"),
-                ImageContent(image_source, alt="重复配图", format="jpg"),
+                VideoContent(video_source, cover=cover, title="视频标题"),
+                ImageContent(image_source, alt="配图"),
+                ImageContent(image_source, alt="重复配图"),
                 StickerContent(sticker_source, "贴图"),
                 LinkContent("https://example.test/link", preview=preview),
             ],
         )
         video_path = tmp_path / "src-video.mp4"
         video_path.write_bytes(b"video-bytes")
-        image_path = tmp_path / "src-image.jpg"
+        # 图片下载结果没有后缀时，文件名后缀取 MediaSource.format。
+        image_path = tmp_path / "src-image"
         image_path.write_bytes(b"image-bytes")
         service = FakeMediaService(
             [
@@ -130,7 +138,6 @@ def test_download_primary_media_saves_only_unique_primary_media(tmp_path):
         assert all(record["ok"] for record in report.records)
         assert len(service.load_calls) == 1
         call = service.load_calls[0]
-        assert call["result"] is result
         assert call["sources"] == [video_source, image_source]
         assert call["timeout"] == 12.5
 
@@ -159,7 +166,7 @@ def test_download_primary_media_limits_attempts_and_records_failures(tmp_path):
             _source(url=f"https://example.test/v{index}.mp4")
             for index in range(3)
         ]
-        result = ParseResult(
+        result = Post(
             platform=Platform("douyin", "抖音"),
             contents=[
                 VideoContent(source, title=f"视频{index}")
@@ -213,7 +220,7 @@ def test_download_primary_media_limits_attempts_and_records_failures(tmp_path):
 def test_download_primary_media_removes_empty_batch_after_all_failures(tmp_path):
     async def scenario():
         source = _source(url="https://example.test/fail.mp4")
-        result = ParseResult(
+        result = Post(
             platform=Platform("douyin", "抖音"),
             contents=[VideoContent(source, title="失败")],
         )
@@ -237,7 +244,7 @@ def test_download_primary_media_removes_empty_batch_after_all_failures(tmp_path)
 
 def test_download_primary_media_skips_directory_when_no_primary_media(tmp_path):
     async def scenario():
-        result = ParseResult(
+        result = Post(
             platform=Platform("douyin", "抖音"),
             contents=[
                 TextContent("仅有文字"),
@@ -266,7 +273,7 @@ def test_download_primary_media_cleans_files_when_cancelled(tmp_path):
     async def scenario():
         first_source = _source(url="https://example.test/1.mp4")
         second_source = _source(url="https://example.test/2.mp4")
-        result = ParseResult(
+        result = Post(
             platform=Platform("douyin", "抖音"),
             contents=[
                 VideoContent(first_source, title="一"),
@@ -312,7 +319,7 @@ def test_download_primary_media_maps_blank_and_os_errors_to_readable_reasons(tmp
             _source(url=f"https://example.test/media-{index}.mp4")
             for index in range(len(reasons))
         ]
-        result = ParseResult(
+        result = Post(
             platform=Platform("douyin", "抖音"),
             contents=[
                 VideoContent(source, title=f"视频{index}")
