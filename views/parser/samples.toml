@@ -1,0 +1,515 @@
+# Raw parser inputs and optional expected outcomes.
+# Set live = true on a public URL to include it in opt-in smoke tests.
+# Keep platform groups in the same order as the support matrix in README.md.
+
+[bilibili.regular_video]
+desc = "普通视频"
+url = "https://www.bilibili.com/video/BV1uukYzeEHo"
+expected_part = 1
+live = true
+media = "video"
+
+[bilibili.bare_bv]
+desc = "识别裸 BV 号，默认选择第 1 P。"
+url = "BV1584y167sD"
+expected_part = 1
+
+[bilibili.watchlater]
+desc = "从稍后再看链接提取视频 BV 号。"
+url = "https://www.bilibili.com/list/watchlater?bvid=BV1uukYzeEHo"
+expected_part = 1
+
+[bilibili.bare_av_with_part]
+desc = "从裸 AV 号后的空格分隔参数提取第 3 P。"
+url = "av605821754 3"
+expected_part = 3
+
+[bilibili.direct_part]
+desc = "从标准视频链接提取并选中第 2 P。"
+url = "https://www.bilibili.com/video/BV1584y167sD?p=2"
+expected_part = 2
+
+[bilibili.shared_part]
+desc = "视频分享链接（第 2 P）"
+url = "https://www.bilibili.com/video/BV1584y167sD/?share_source=copy_web&p=2"
+expected_part = 2
+live = true
+media = "video"
+
+[bilibili.trailing_slash]
+desc = "视频 ID 后有尾斜杠时仍能提取分 P。"
+url = "https://www.bilibili.com/video/BV1584y167sD/?p=2"
+expected_part = 2
+
+[bilibili.part_between_parameters]
+desc = "从多个查询参数中间提取 p。"
+url = "https://www.bilibili.com/video/BV1584y167sD?share_source=web&p=2&foo=1"
+expected_part = 2
+
+[bilibili.av_share_with_fragment]
+desc = "AV 分享链接带片段标识时仍能提取第 3 P。"
+url = "https://www.bilibili.com/video/av605821754/?from=share&p=3#comments"
+expected_part = 3
+
+[bilibili.localized_video]
+desc = "带语言路径前缀的视频链接仍能识别 BV 号和分 P。"
+url = "https://www.bilibili.com/zh-Hans/video/BV1584y167sD?p=3"
+expected_part = 3
+
+[bilibili.part_like_key_and_fragment]
+desc = "忽略相似参数 sp 和片段中的 p。"
+url = "https://www.bilibili.com/video/BV1584y167sD?sp=2#comments&p=3"
+expected_part = 1
+
+[bilibili.part_outside_supported_length]
+desc = "忽略超过三位的分 P 参数，保留 AV 号。"
+url = "https://www.bilibili.com/video/av605821754?p=1234"
+expected_part = 1
+
+[bilibili.part_on_another_link]
+desc = "同一消息有两条链接时，首条链接不读取第二条的分 P。"
+url = "https://www.bilibili.com/video/BV1VLk9YDEzB?from=share https://www.bilibili.com/video/BV1584y167sD?p=2"
+expected_part = 1
+
+[bilibili.live_room]
+desc = "直播间"
+url = "https://live.bilibili.com/23585383"
+
+[bilibili.bangumi_episode]
+desc = "B 站番剧分集介绍。"
+url = "https://www.bilibili.com/bangumi/play/ep812"
+
+[douyin.explicit_id]
+desc = "识别显式标注的抖音作品 ID。"
+url = "aweme_id:7521023890996514083"
+
+[douyin.video]
+desc = "普通视频探测失败时回退到页面播放地址。"
+url = "https://www.douyin.com/video/7521023890996514083"
+
+[douyin.note]
+desc = "识别普通笔记页。"
+url = "https://www.douyin.com/note/7469411074119322899"
+
+[douyin.short_link]
+desc = "识别 v.douyin.com 分享短链。"
+url = "https://v.douyin.com/_2ljF4AmKL8"
+
+[douyin.video_short_link_issue_34]
+desc = "复测 Issue #34 的抖音普通视频短链，验证视频可下载。"
+url = "https://v.douyin.com/a_uxfajWG1U/"
+live = true
+media = "video"
+
+[douyin.jingxuan_video]
+desc = "识别精选视频详情链接。"
+url = "https://jingxuan.douyin.com/m/video/7574300896016862490?app=yumme&utm_source=copy_link"
+
+[douyin.slides]
+desc = "解析同时包含静态图片和动态图片的图集。"
+url = "https://www.iesdouyin.com/share/slides/7450744229229235491/"
+
+[douyin.live_photo]
+desc = "多张实况照片共用配乐，可测试聊天中合成一条视频。"
+url = "https://v.douyin.com/gkvq96OtbT8/"
+
+[douyin.live_room]
+desc = "抖音直播间信息。"
+url = "https://live.douyin.com/98765"
+
+[kuaishou.short_link]
+desc = "短链跳到长视频路径后按作品页解析。"
+url = "https://v.kuaishou.com/2yAnzeZ"
+
+[kuaishou.web_video]
+desc = "识别快手网页作品链接。"
+url = "https://www.kuaishou.com/f/X2v65KwpUoQrCwE"
+
+[kuaishou.mobile_photo]
+desc = "识别快手移动分享域名链接。"
+url = "https://v.m.chenzhongtech.com/fw/photo/3xburnkmj3auazc"
+
+[kuaishou.gifshow_photo]
+desc = "识别 gifshow 域名的快手作品分享链接。"
+url = "https://m.gifshow.com/fw/photo/3xburnkmj3auazc"
+live = true
+media = "video"
+
+[kuaishou.live_photo]
+desc = "快手单张实况照片，用于检查动态片段和原站封面。"
+url = "https://v.kuaishou.com/KJ8piAZ8"
+
+[kuaishou.live_photo_album]
+desc = "九张快手实况照片，用于检查动态片段与原图配对和原始顺序。"
+url = "https://v.kuaishou.com/K9ZLZuba"
+
+[xiaohongshu.explore]
+desc = "视频笔记网页。"
+url = "https://www.xiaohongshu.com/explore/69ca6c4f000000001a020ca9?xsec_token=CBYDbUYJ2XiyYP1PiUgexCZq9G2moOzzH3P_K7f6iBRPc%3D&xsec_source=app_share"
+
+[xiaohongshu.search_result]
+desc = "识别带分享参数的搜索结果笔记链接。"
+url = "https://www.xiaohongshu.com/search_result/69ca6c4f000000001a020ca9?xsec_token=CBYDbUYJ2XiyYP1PiUgexCZq9G2moOzzH3P_K7f6iBRPc%3D&xsec_source=app_share"
+
+[xiaohongshu.short_com]
+desc = "包含四张实况照片的小红书分享短链。"
+url = "https://xhslink.com/o/ye5zDwYi9O"
+
+[xiaohongshu.short_cn]
+desc = "从分享文案识别 .cn 短链，预览含实况照片的图集。"
+url = "看看这篇笔记 https://xhslink.cn/o/8FKGfNCXZpB"
+
+[xiaohongshu.watermark]
+desc = "解析并下载小红书分享短链中的图片，供人工检查水印。"
+url = "https://xhslink.com/o/A6HnFnUSFeK"
+live = true
+media = "img"
+
+# Source: LC9999216/Clip-to-Markdown, commit 8c3004b.
+
+[xiaoheihe.post]
+desc = "解析帖子并保留正文图片的插入位置。"
+url = "https://www.xiaoheihe.cn/app/bbs/link/187550351"
+
+[xiaoheihe.post_share]
+desc = "从社区帖子分享链接读取帖子 ID。"
+url = "https://www.xiaoheihe.cn/bbs/post_share?link_id=31607282a342"
+
+[weibo.status]
+desc = "移动端博文与转发原文。"
+url = "https://m.weibo.cn/detail/5234367615996775"
+
+[weibo.web_status]
+desc = "识别桌面端微博正文链接。"
+url = "https://weibo.com/7207262816/P5kWdcfDe"
+
+[weibo.live_photo]
+desc = "包含 4 张实况照片，可测试短视频播放与静态封面。"
+url = "https://weibo.com/5511471278/Pycg54TRO"
+
+[weibo.long_mixed_status]
+desc = "展开长文，依次展示三张图片和一段视频。"
+url = "https://weibo.com/5609253404/Rqz1qBOMi"
+
+[weibo.tv]
+desc = "识别微博电视视频链接。"
+url = "https://weibo.com/tv/show/1034:5007449447661594?mid=5007452630158934"
+
+[weibo.app_share]
+desc = "识别微博 App 分享页链接。"
+url = "https://mapp.api.weibo.cn/fx/233911ddcc6bffea835a55e725fb0ebc.html"
+
+[weibo.video]
+desc = "通过 fid 解析视频，覆盖清晰度选择和视频流回退。"
+url = "https://video.weibo.com/show?fid=1034:5145615399845897"
+
+[weibo.card_article]
+desc = "从卡片入口解析文章并保留图文顺序。"
+url = "https://card.weibo.com/article/m/show/id/2309404962180771742222"
+
+[weibo.web_article]
+desc = "从网页入口解析文章并保留图文顺序。"
+url = "https://weibo.com/ttarticle/p/show?id=2309404962180771742222"
+
+[zhihu.article]
+desc = "解析带分享参数的专栏，覆盖长文按图文顺序转发和 API 兜底。"
+url = "https://zhuanlan.zhihu.com/p/2042634867461051063?utm_source=share"
+
+[zhihu.question]
+desc = "问题页首条回答被截断时重新获取完整正文。"
+url = "https://www.zhihu.com/question/22164041"
+
+[zhihu.answer]
+desc = "回答页访问失败时从 API 获取回答和问题信息。"
+url = "https://www.zhihu.com/question/22164041/answer/148128347"
+
+[zhihu.pin]
+desc = "从想法 API 提取正文和图片。"
+url = "https://www.zhihu.com/pin/2064649194275714554"
+
+[qzone.public_share]
+desc = "公开 QQ 空间说说，用于验证正文、图片和评论解析。"
+url = "https://mobile.qzone.qq.com/l?a=311&banner_type=0&feed_action_domain_type=1&i=4277bd189b6b6b6a5b3e0100&sharetag=e10061dc-fa8c-11f1-a5eb-5254004610ce&u=415070018&sg=84&jumptoqzone=1&loginfrom=4&g=1502"
+
+[shipinhao.short_link]
+desc = "识别视频号分享短链，获取预览参数后解析视频。"
+url = "https://weixin.qq.com/sph/AuCZlx1A3C"
+
+[shipinhao.browser_link]
+desc = "识别浏览器复制的视频号长链接。"
+url = "https://channels.weixin.qq.com/finder-preview/pages/sph?id=AuCZlx1A3C"
+
+[shipinhao.picture_post]
+desc = "微信视频号图文分享短链，用于测试正文和图片解析。"
+url = "https://weixin.qq.com/sph/AKYKNxmZVb"
+
+[wechat_article.public_article]
+desc = "微信公众号图文测试贴"
+url = "https://mp.weixin.qq.com/s/rG9cRYqHIwTc7-bR2qCIEg"
+
+[wechat_article.picture_post]
+desc = "微信公众号图片帖，从页面内嵌数据提取文字和图片。"
+url = "https://mp.weixin.qq.com/s/wl3j1pV0hb9GR6K-dYCOPQ"
+live = true
+media = "img"
+
+[wechat_article.video_post]
+desc = "微信公众号含视频的测试贴。"
+url = "https://mp.weixin.qq.com/s/Jh6yi4MC-RkY-BCVBgr_mA"
+live = true
+media = "video"
+
+[qqchannel.phira_post]
+desc = "Phira 频道公开帖子，包含视频。"
+url = "https://pd.qq.com/g/r48eajexth/post/B_0498d869e7f90d001441152208621974300X60"
+live = true
+media = "video"
+
+[weishi.short_link]
+desc = "微视视频分享短链"
+url = "https://video.weishi.qq.com/5D41bben"
+live = true
+media = "video"
+
+[weishi.share_page]
+desc = "微视视频分享页"
+url = "https://isee.weishi.qq.com/ws/app-pages/share/index.html?wxplay=1&id=7BHJE5R6Z1VZLexao"
+
+[tieba.thread]
+desc = "植物大战僵尸吧公开帖子《轨道读本提要 V3.0》。"
+url = "https://tieba.baidu.com/p/5288403187"
+
+[fanqie.book]
+desc = "番茄小说公开作品详情。"
+url = "https://fanqienovel.com/page/7593728930708737086"
+
+[fanqie.chapter]
+desc = "番茄小说公开章节详情。"
+url = "https://fanqienovel.com/reader/7593728952833688126"
+
+[toutiao.article]
+desc = "今日头条公开文章。"
+url = "https://m.toutiao.com/article/6863086363596554759/"
+
+[toutiao.short]
+desc = "今日头条文章分享短链。"
+url = "https://m.toutiao.com/is/JuyAptG"
+
+[toutiao.video]
+desc = "今日头条公开游戏视频。"
+url = "https://m.toutiao.com/video/7711527149354385955/"
+live = true
+media = "video"
+
+[douban.movie]
+desc = "《肖申克的救赎》豆瓣电影条目。"
+url = "https://movie.douban.com/subject/1292052/"
+live = true
+media = "img"
+
+[douban.book]
+desc = "《小王子》豆瓣图书条目。"
+url = "https://book.douban.com/subject/1084336/"
+
+[douban.desktop_group_topic]
+desc = "预览正文之后附带相册的豆瓣公开小组帖。"
+url = "https://www.douban.com/group/topic/490753319/"
+live = true
+media = "img"
+
+[douban.mobile_group_topic]
+desc = "预览正文含内嵌图片的豆瓣移动端小组帖。"
+url = "https://m.douban.com/group/topic/472573751"
+live = true
+media = "img"
+
+[acfun.video]
+desc = "从稿件页提取视频播放列表。"
+url = "https://www.acfun.cn/v/ac49074211"
+
+[acfun.moment]
+desc = "社区动态正文和图片解析，重复图片只保留一张。"
+url = "https://m.acfun.cn/communityCircle/moment/5149844"
+
+[allcpp.work]
+desc = "CPP 后花园公开图文。"
+url = "https://www.allcpp.cn/w/6030824.do"
+
+[allcpp.exhibit]
+desc = "试阅接口拒绝访问时仍能解析展品封面。"
+url = "https://www.allcpp.cn/d/1749197.do"
+
+[allcpp.short_link]
+desc = "识别 icp.red 展品短链。"
+url = "https://icp.red/WmBvrs8XK"
+
+[pixiv.novel]
+desc = "识别小说链接并将正文转换为文本文件。"
+url = "https://www.pixiv.net/novel/show.php?id=29789175"
+
+[pixiv.illustration]
+desc = "公开插画"
+url = "https://www.pixiv.net/artworks/100000000"
+
+[nga.thread]
+desc = "带页码的主题链接仍能提取主题 ID，解析首帖和图片。"
+url = "https://nga.178.com/read.php?tid=45263995&page=2"
+
+[nga.ngabbs_domain]
+desc = "识别 ngabbs.com 主题链接。"
+url = "https://ngabbs.com/read.php?tid=45263995"
+
+[nga.bbs_domain]
+desc = "识别 bbs.nga.cn 主题链接。"
+url = "https://bbs.nga.cn/read.php?tid=48135570"
+
+[taptap.moment]
+desc = "TapTap 动态图文帖"
+url = "https://www.taptap.cn/moment/882580330047866667"
+
+[taptap.explore]
+desc = "TapTap 探索区视频帖。"
+url = "https://www.taptap.cn/explore/314449397112898515"
+
+[miyoushe.image_post]
+desc = "米游社公开图文帖"
+url = "https://www.miyoushe.com/ys/article/58855369"
+live = true
+media = "img"
+
+[miyoushe.video_post]
+desc = "米游社公开视频帖"
+url = "https://www.miyoushe.com/ys/article/79766380"
+live = true
+media = "video"
+
+[miyoushe.mobile_post]
+desc = "解析链接片段中包含帖子编号的米游社移动分享页。"
+url = "https://m.miyoushe.com/ys?channel=beta/#/article/80158562"
+
+[miyoushe.ugc_level]
+desc = "预览原神千星奇域关卡的简介、作者和配图。"
+url = "https://act.miyoushe.com/ys/ugc_community/mx/#/pages/level-detail/index?id=28498621183&region=cn_gf01"
+live = true
+media = "img"
+
+[hupu.thread]
+desc = "虎扑公开主帖"
+url = "https://bbs.hupu.com/643943485.html"
+
+[hupu.mobile]
+desc = "虎扑 NBA 公开主帖的移动端链接。"
+url = "https://m.hupu.com/bbs/37927471.html"
+
+[hupu.share]
+desc = "从移动端分享页解析虎扑主帖。"
+url = "https://m.hupu.com/bbs-share/639669147.html"
+
+[csdn.article]
+desc = "CSDN 博客文章测试帖"
+url = "https://blog.csdn.net/coderroad/article/details/149424765"
+live = true
+
+[csdn.code]
+desc = "CSDN Prism Python 代码块和表格测试文章。"
+url = "https://blog.csdn.net/qq_34121513/article/details/166950628"
+live = true
+code_language = "python"
+table_shapes = [[8, 3], [5, 5], [5, 3]]
+
+[cnblogs.article]
+desc = "博客园 TreeSet 源码分析文章。"
+url = "https://www.cnblogs.com/skywang12345/p/3311268.html"
+
+[cnblogs.formula]
+desc = "博客园公式渲染测试文章。"
+url = "https://www.cnblogs.com/iris-water/p/24006465"
+
+[cnblogs.video]
+desc = "博客园内嵌 WebM 视频和表格测试文章。"
+url = "https://www.cnblogs.com/netcasewqs/p/23930914"
+live = true
+media = "video"
+table_shapes = [[10, 4]]
+
+[linuxdo.topic]
+desc = "Linux DO 主题链接。"
+url = "https://linux.do/t/topic/3281768"
+
+[github.repository]
+desc = "GitHub 公开仓库主页。"
+url = "https://github.com/AstrBotDevs/AstrBot"
+
+[gitee.repository]
+desc = "OpenHarmony 文档公开仓库。"
+url = "https://gitee.com/openharmony/docs"
+
+[gitee.issue]
+desc = "OpenHarmony 文档公开 Issue。"
+url = "https://gitee.com/openharmony/docs/issues/ICK440"
+live = true
+
+[gitlab.project]
+desc = "GitLab 的公共项目。"
+url = "https://gitlab.com/gitlab-org/gitlab"
+
+[gitlab.issue]
+desc = "GitLab 公开 Issue，访问后会跳转到 Work Item。"
+url = "https://gitlab.com/gitlab-org/gitlab/-/issues/1"
+live = true
+
+[gitlab.work_item]
+desc = "GitLab 公开 Issue 的新版 Work Item 链接。"
+url = "https://gitlab.com/gitlab-org/gitlab/-/work_items/1"
+
+[tiktok.video]
+desc = "短视频（H.264）"
+url = "https://www.tiktok.com/@pokemonlife22/video/7059698374567611694"
+
+[tiktok.photo_short_link]
+desc = "短链跳到照片集后使用图文接口。"
+url = "https://vt.tiktok.com/ZS5BPSg49/"
+
+[instagram.carousel]
+desc = "保留轮播帖中图片和视频的原始顺序。"
+url = "https://www.instagram.com/p/BtOvDOfhvRr/?img_index=2"
+
+[x.status]
+desc = "解析带分享参数的 X 图文帖。"
+url = "https://x.com/fortnitegame/status/1870484479980052921?s=46"
+
+[x.legacy_mobile_status]
+desc = "旧域名帖子链接"
+url = "https://mobile.twitter.com/fortnitegame/status/1870484479980052921?s=46"
+
+[x.text]
+desc = "解析 X 纯文字帖。"
+url = "https://x.com/jack/status/20"
+
+[x.quote]
+desc = "解析 X 引用帖及原帖中的配图。"
+url = "https://x.com/miratsu169/status/2100143798215114806"
+
+[x.gif]
+desc = "解析 X 帖子中的 GIF 动图。"
+url = "https://x.com/guan0724cn/status/2133765318459965864"
+
+[youtube.video]
+desc = "带播放列表参数的视频链接。"
+url = "https://www.youtube.com/watch?v=wH65b_4kTHA&list=RDwH65b_4kTHA&start_radio=1"
+
+[metube.video]
+desc = "解析 YouTube 短链接并验证视频时长限制。"
+url = "https://youtu.be/EKkzbbLYPuI"
+
+[metube.youtube_watch]
+desc = "识别 youtube.com/watch 链接。"
+url = "https://www.youtube.com/watch?v=EKkzbbLYPuI"
+
+[v2ex.topic]
+desc = "V2EX 公开主题。"
+url = "https://www.v2ex.com/t/1246997"
+
+[steam.store]
+desc = "《黑神话：悟空》Steam 商店页，包含截图、预告片和玩家评测。"
+url = "https://store.steampowered.com/app/2358720/"

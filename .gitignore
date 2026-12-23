@@ -1,0 +1,39 @@
+# Python 缓存与构建产物
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 虚拟环境与本地工具
+.venv/
+venv/
+.uv-cache/
+
+# 插件运行数据与日志
+data/
+*.log
+
+# 私有开发资料（按项目约定不入公开仓库）
+docs/
+scripts/
+AGENTS.md
+.deploy.local.md
+
+# 凭据文件
+.env
+.env.*
+!.env.example
+
+# 本地测试产物
+.tmp/
+.tmp-*/
+
+# 操作系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,972 @@
+{
+  "section_vision": {
+    "type": "section",
+    "name": "音视频理解模型",
+    "collapsed": false,
+    "fields": {
+      "base_url": {
+        "type": "string",
+        "name": "模型接口地址",
+        "default": "",
+        "hint": "用 OpenAI 兼容接口时，填服务商提供的地址，例如 https://api.example.com/v1，也可以填完整的 .../chat/completions 或 .../responses 地址。用 Gemini 原生接口时可以留空，默认使用 https://generativelanguage.googleapis.com/v1beta；也可以填 Google 官方地址（例如 https://generativelanguage.googleapis.com/v1beta，以 /openai 结尾的地址会自动转成原生地址）。地址和所选的视觉协议对不上，或使用 OpenAI 兼容接口却没填地址时，提交视频或音频理解会提示未配置或返回 404、400。"
+      },
+      "api_key": {
+        "type": "sensitive",
+        "name": "API Key",
+        "default": "",
+        "hint": "服务商给的 API Key，例如 sk-xxxx。Gemini 原生接口会放在 x-goog-api-key 请求头里，OpenAI 兼容接口会放在 Bearer 认证头里；官方 Gemini 接口必填，本地或免认证地址可留空。填错通常会返回 401、403 或 400；不会写入日志。"
+      },
+      "model": {
+        "type": "string",
+        "name": "模型名称",
+        "default": "",
+        "hint": "填服务商模型列表里的多模态模型名称，例如 gemini-3-flash；Gemini 原生接口要求模型支持 generateContent 接收视频和音频，OpenAI 兼容接口要求模型支持直接看视频或听音频（视频走 image_url 或 input_image，音频走 input_audio）。填错会返回 404 或“模型不支持”这类错误。"
+      },
+      "protocol": {
+        "type": "string",
+        "name": "视觉接口协议",
+        "default": "auto",
+        "options": [
+          "auto",
+          "gemini_native",
+          "openai_compat"
+        ],
+        "hint": "选择怎么调用视觉模型。默认 auto：接口地址是 Google 官方（generativelanguage.googleapis.com，且路径不以 /openai 结尾）时自动用 Gemini 原生接口；地址留空且模型名称含 gemini 时也用原生接口；其他地址保持 OpenAI 兼容接口。也可以强制选 gemini_native 或 openai_compat。选错协议通常返回 400、404 或接口格式错误；官方 Gemini 想走兼容接口时，请填以 /openai 结尾的地址并保持 auto 或选 openai_compat。填不认识的值按 auto 处理。"
+      },
+      "gemini_max_mb": {
+        "type": "float",
+        "name": "Gemini 原生音视频上限（MB）",
+        "default": 100,
+        "minimum": 1,
+        "maximum": 1024,
+        "hint": "只在使用 Gemini 原生接口时生效：判断视频或音频是否超限、限制处理结果大小，以及超限压缩时的目标体积，默认 100，可填 1-1024 MB；仍受“音视频预处理”里的时长上限和超限处理方式限制（压缩、截断或拒绝），文件超过它时按那里的选择处理，不会自动绕过。OpenAI 兼容接口不使用这个值，仍受预处理里的可发送大小限制和“压缩目标体积”。填小于 1 按 1、大于 1024 按 1024、非数字按 100 处理。"
+      },
+      "max_tokens": {
+        "type": "integer",
+        "name": "最大输出词元数",
+        "default": 2048,
+        "minimum": 128,
+        "maximum": 32768,
+        "hint": "视觉模型单次回答最多输出多少词元（token），默认 2048，可填 128-32768；太小可能回答被截断，太大可能等得更久或增加费用。"
+      },
+      "timeout_sec": {
+        "type": "float",
+        "name": "视觉请求超时（秒）",
+        "default": 1800,
+        "minimum": 10,
+        "maximum": 1800,
+        "hint": "单次视觉模型 HTTP 请求最多等待多少秒，默认 1800（30 分钟），可填 10-1800；OpenAI 兼容接口的整次流式请求（发送请求体并收完回答）和 Gemini 原生的每次分块上传、等待文件处理、生成回答分别受这个时间限制。视频或音频较大、模型较慢时可调大，但不能超过 1800；整个后台任务还受“任务超时（秒）”限制，超时会按失败通知返回。"
+      },
+      "verify_ssl": {
+        "type": "switch",
+        "name": "校验 TLS 证书",
+        "default": true,
+        "hint": "默认开启，HTTPS 证书有问题时请求会被拒绝；只有使用自签名证书的本地或内网服务时才关闭。"
+      }
+    }
+  },
+  "section_parser": {
+    "type": "section",
+    "name": "链接解析",
+    "collapsed": true,
+    "hint": "这里控制 parse_link 支持哪些平台、是否走代理、是否用通用 yt-dlp 兜底解析未匹配的网页、最多抓多少条评论、重复调用去重、下载时长上限、QQ 视频发送等待时间，以及下载文件和解析缓存保留多久。平台 Cookie 在“平台 Cookie”分组，各平台专属选项在后面的平台分组里。只影响 parse_link，不影响视频理解；手工改配置写错时 parse_link 会提示具体原因并暂停使用。",
+    "fields": {
+      "disabled_platforms": {
+        "type": "multi_select",
+        "name": "关闭的平台",
+        "options": [
+          "B站",
+          "抖音",
+          "快手",
+          "小红书",
+          "小黑盒",
+          "微博",
+          "知乎",
+          "贴吧",
+          "微信公众号",
+          "QQ空间",
+          "微信视频号",
+          "腾讯频道",
+          "番茄小说",
+          "GitHub",
+          "Steam",
+          "Linux DO",
+          "TapTap",
+          "V2EX",
+          "虎扑",
+          "博客园",
+          "今日头条",
+          "米游社",
+          "微视",
+          "豆瓣",
+          "CSDN",
+          "Gitee",
+          "GitLab",
+          "A站",
+          "CPP",
+          "Pixiv",
+          "NGA",
+          "TikTok",
+          "Instagram",
+          "X",
+          "油管",
+          "油管(Metube)"
+        ],
+        "default": [
+          "QQ空间",
+          "油管(Metube)"
+        ],
+        "hint": "默认选中 QQ空间 和 油管(Metube)（这两个平台上游默认关闭），其余 34 个平台默认开启。在这里点选要停用的平台，没选中的就是启用；例如想停用抖音，就点选“抖音”。只影响 parse_link，不影响视频理解。手工改配置文件写成不存在的平台名时，parse_link 会提示“关闭的平台”里有无法识别的平台并暂停，视频理解仍可用。"
+      },
+      "no_proxy_platforms": {
+        "type": "multi_select",
+        "name": "不走代理的平台",
+        "options": [
+          "B站",
+          "抖音",
+          "快手",
+          "小红书",
+          "小黑盒",
+          "微博",
+          "知乎",
+          "贴吧",
+          "微信公众号",
+          "QQ空间",
+          "微信视频号",
+          "腾讯频道",
+          "番茄小说",
+          "GitHub",
+          "Steam",
+          "Linux DO",
+          "TapTap",
+          "V2EX",
+          "虎扑",
+          "博客园",
+          "今日头条",
+          "米游社",
+          "微视",
+          "豆瓣",
+          "CSDN",
+          "Gitee",
+          "GitLab",
+          "A站",
+          "CPP",
+          "Pixiv",
+          "NGA",
+          "TikTok",
+          "Instagram",
+          "X",
+          "油管",
+          "油管(Metube)"
+        ],
+        "default": [],
+        "hint": "默认不选任何平台。只有上面的“解析器代理”填了地址时这里才有作用：选中的平台直连，其余平台都走代理；例如只让 B站直连，就点选“B站”。代理留空时这个名单不生效。手工改配置填了不存在的平台名时，parse_link 会提示“不走代理的平台”里有无法识别的平台并暂停，视频理解仍可用。"
+      },
+      "proxy": {
+        "type": "string",
+        "name": "解析器代理",
+        "default": "",
+        "hint": "默认留空，解析器全部直连。需要代理时填 HTTP/HTTPS 代理地址，格式如 http://127.0.0.1:7890 或 http://user:pass@127.0.0.1:7890（可照抄前者并改成自己的地址）；填好后，除“不走代理的平台”里勾选的平台外，parse_link 的访问和下载都走这个代理。填错（例如漏了 http://、主机名写错）会让需要代理的平台解析失败并显示连接错误，视频理解不受影响。"
+      },
+      "max_duration_sec": {
+        "type": "float",
+        "name": "解析下载最长时长（秒）",
+        "default": 2700,
+        "minimum": 10,
+        "maximum": 7200,
+        "hint": "parse_link 设置 download=true 时允许下载的单个视频最长时长，默认 2700（45 分钟），可填 10-7200 秒；超过时解析器会拒绝下载并返回原因，但仍可能返回视频信息。只影响 parse_link，不改变视频或音频理解的时长上限。"
+      },
+      "max_comments": {
+        "type": "integer",
+        "name": "解析最多抓取评论数",
+        "default": 3,
+        "minimum": 0,
+        "maximum": 20,
+        "hint": "parse_link 解析时每个平台最多抓取多少条热评，默认 3，可填 0-20；填 0 表示不抓评论，填得越大越慢，也可能更容易触发平台限制。只影响 parse_link。"
+      },
+      "qq_video_send_timeout_sec": {
+        "type": "integer",
+        "name": "QQ 视频发送等待时间（秒）",
+        "default": 180,
+        "minimum": 10,
+        "maximum": 600,
+        "hint": "QQ OneBot 视频直发时最多等待协议端回执的秒数。默认 180，可填 10-600 的整数，例如想等 5 分钟就填 300；只影响 parse_link 发送媒体时发往 QQ OneBot 的视频，其他平台、其他媒体类型和其他发送路径不使用这个值。等待超时只说明没收到回执，视频可能仍在发送，插件会按未确认处理并继续挡住同一会话、同一链接的重复发送；值填得太小可能把仍在发送的视频误判为未确认。填小数会去掉小数部分（例如 180.9 按 180 处理），填负数按 10 处理，填大于 600 的数按 600 处理，填非数字按默认 180 处理。NapCat 必须和 KiraAI 在同一台机器或共享路径，直接发送才会成功。"
+      },
+      "dedupe_window_sec": {
+        "type": "integer",
+        "name": "重复调用去重保护时间（秒）",
+        "default": 300,
+        "minimum": 0,
+        "maximum": 600,
+        "hint": "parse_link 在同一会话里，对同一链接、同一动作（解析或发送）的重复调用保护时间。默认 300，可填 0-600 的整数，例如想保护 1 分钟就填 60；填 0 表示关闭去重，每次调用都执行。相同请求正在处理时，重复调用始终会被拦下，不等待、不重复执行；相同请求成功完成后，在保护时间内再次调用只返回提示，不重复执行。普通失败、取消和解析/下载超时不占保护时间，可以马上重试；发往 QQ OneBot 的视频直发是例外：等待协议端回执超时时发送结果未确认，任务按失败收尾，但仍会继续占住同一会话、同一链接的发送保护时间，直到保护时间结束；保护时间为 0 时不占。解析是否要下载、指定的平台不同，或者发送的媒体类型不同，都按不同动作处理；换会话、换链接也不受影响。只按从文字里提取出的第一条链接判断，不展开短链，也不按解析后的媒体文件判断。填负数按 0 处理，填大于 600 的数按 600 处理，填非数字按默认 300 处理。去重记录只保存在内存里，重启插件后清空；只影响 parse_link，不影响视频理解。"
+      },
+      "ytdlp_fallback": {
+        "type": "switch",
+        "name": "通用 yt-dlp 兜底解析",
+        "default": false,
+        "hint": "默认关闭。开启后，parse_link 遇到没有匹配到已启用平台解析器的 http/https 网页链接时，会再尝试用通用 yt-dlp 解析单个视频页面（例如其他视频站的普通视频页）；只尝试单个视频，多视频播放列表和直播会返回可读失败原因。直链音视频和 HLS/DASH 链接不用开启也会尝试。已匹配到平台、手工指定了 platform、或链接属于配置里已关闭的平台时不会进入兜底。开启后会多一次网络解析，下载仍受解析最长时长和下载大小上限约束；可能需要登录或 Cookie 的页面会解析失败并给出原因。填 true 或打开开关为开启，填 false 或关闭为关闭；填错、留空或写成无法识别的内容时按关闭处理。开启后重新让 parse_link 解析该链接即可生效。"
+      },
+      "ttl_hours": {
+        "type": "integer",
+        "name": "下载文件和解析缓存保留时间（小时）",
+        "default": 72,
+        "minimum": 0,
+        "maximum": 8760,
+        "hint": "parse_link 下载保存的文件和解析引擎临时缓存最多保留多少小时。默认 72（3 天），可填 0-8760 的整数；填 0 表示不自动清理，文件会一直保留，需要自己留意磁盘空间。插件启动后先清理一次，之后每小时检查一次，按文件最后修改时间判断；只清理插件数据目录下的 downloads 和 parser/tmp，不动视频理解的临时文件、预览图、缓存、Cookie 和配置。用 video_understand 读取 downloads 里的视频时会重新计时。填负数按 0（不自动清理）处理，填大于 8760 的数按 8760 处理，填非数字按默认 72 处理；清理失败只写插件日志，不影响解析。"
+      }
+    }
+  },
+  "parser_cookies": {
+    "type": "section",
+    "name": "平台 Cookie（可选）",
+    "collapsed": true,
+    "hint": "这里填写各平台的 Cookie，全部可选、默认都为空（匿名访问）。直接粘贴浏览器请求头里的 Cookie，或平台要求的 Cookie 文件内容，写法见每一项的说明。Cookie 是登录凭据，会明文保存在插件配置里，请不要分享；填错或过期时只会让对应平台的 parse_link 失败并提示原因，其他平台和视频理解仍可用。",
+    "fields": {
+      "bilibili": {
+        "type": "sensitive",
+        "name": "B站 Cookie",
+        "default": "",
+        "hint": "默认留空，匿名也能解析；需要高画质或部分受限内容时，粘贴浏览器登录 bilibili.com 后请求头里的 Cookie，例如 SESSDATA=...; bili_jct=...。只影响 B站 的 parse_link；Cookie 过期或被风控时该平台会提示登录或验证失败，其他平台和视频理解不受影响。"
+      },
+      "douyin": {
+        "type": "sensitive",
+        "name": "抖音 Cookie",
+        "default": "",
+        "hint": "默认留空。解析抖音受限内容需要登录时，粘贴浏览器访问 douyin.com 后请求头里的 Cookie，例如 ttwid=...; odin_tt=...。填错或过期会让抖音解析返回登录、验证或空结果，其他平台和视频理解不受影响。"
+      },
+      "kuaishou": {
+        "type": "sensitive",
+        "name": "快手 Cookie",
+        "default": "",
+        "hint": "默认留空。需要登录才能解析的快手内容，粘贴浏览器访问 kuaishou.com 后请求头里的 Cookie，例如 did=...; clientid=...。填错或过期会让快手解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "xiaohongshu": {
+        "type": "sensitive",
+        "name": "小红书 Cookie",
+        "default": "",
+        "hint": "默认留空。公开笔记多数可免登录解析，但部分链接带水印；粘贴浏览器访问 xiaohongshu.com 后请求头里的 Cookie，例如 a1=...; web_session=...，可减少水印并解析更多内容。填错或过期会让小红书解析失败或带回水印，其他平台和视频理解不受影响。"
+      },
+      "xiaoheihe": {
+        "type": "sensitive",
+        "name": "小黑盒 Cookie",
+        "default": "",
+        "hint": "默认留空，游客能解析公开帖；需要更多内容时填包含 pkey 和 heybox_id 的 Cookie，例如 pkey=...; heybox_id=...。填错或过期会让小黑盒解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "weibo": {
+        "type": "sensitive",
+        "name": "微博 Cookie",
+        "default": "",
+        "hint": "默认留空。需要登录才能查看的微博，粘贴浏览器访问 weibo.com 后请求头里的 Cookie，例如 SUB=...; SUBP=...。填错或过期会让微博解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "zhihu": {
+        "type": "sensitive",
+        "name": "知乎 Cookie",
+        "default": "",
+        "hint": "默认留空，公开内容通常可直接解析；部分内容需要登录，粘贴浏览器访问 zhihu.com 后请求头里的 Cookie，例如 z_c0=...; d_c0=...。填错或过期会让知乎解析失败或只能返回公开部分，其他平台和视频理解不受影响。"
+      },
+      "tieba": {
+        "type": "sensitive",
+        "name": "贴吧 Cookie",
+        "default": "",
+        "hint": "默认留空。需要登录才能查看的贴吧内容，粘贴浏览器访问 tieba.baidu.com 后请求头里的 Cookie，例如 BDUSS=...; STOKEN=...。填错或过期会让贴吧解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "qzone": {
+        "type": "sensitive",
+        "name": "QQ空间 Cookie",
+        "default": "",
+        "hint": "默认留空；QQ空间 默认在“关闭的平台”里，开启后通常要手动填 Cookie：粘贴浏览器访问 qzone.qq.com 后请求头里的 Cookie，一般要包含 uin 或 p_uin 以及 p_skey，例如 uin=o123456; p_skey=...。本插件不会自动从 QQ 获取 Cookie；缺少这些字段或 Cookie 过期时，QQ空间 会解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "shipinhao": {
+        "type": "sensitive",
+        "name": "微信视频号 Cookie",
+        "default": "",
+        "hint": "解析视频号必填。用浏览器登录 yuanbao.tencent.com 后，把请求头里的整段 Cookie 粘贴到这里，例如 key=value; key2=value2。留空、填错或 Cookie 失效时视频号无法解析并提示原因，其他平台和视频理解不受影响。"
+      },
+      "linuxdo": {
+        "type": "sensitive",
+        "name": "Linux DO Cookie",
+        "default": "",
+        "hint": "默认留空。需要登录才能查看的 Linux DO 帖子，粘贴浏览器访问 linux.do 后请求头里的 Cookie，例如 _t=...; _forum_session=...。填错或过期会让 Linux DO 解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "acfun": {
+        "type": "sensitive",
+        "name": "A站 Cookie",
+        "default": "",
+        "hint": "默认留空。需要登录的 AcFun 内容，粘贴浏览器访问 acfun.cn 后请求头里的 Cookie，例如 acPasstoken=...; auth_key=...。填错或过期会让 A站 解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "allcpp": {
+        "type": "sensitive",
+        "name": "CPP Cookie",
+        "default": "",
+        "hint": "默认留空，游客能看部分内容；登录后可解析展品图集试阅，粘贴浏览器访问 allcpp.cn 后请求头里的 Cookie，例如 PHPSESSID=...。填错或过期会让 CPP 解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "pixiv": {
+        "type": "sensitive",
+        "name": "Pixiv Cookie",
+        "default": "",
+        "hint": "默认留空，公开作品可免登录解析（仅支持非限制性作品）；需要登录时粘贴访问 pixiv.net 后请求头里的 Cookie，例如 PHPSESSID=...。填错或过期会让 Pixiv 解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "nga": {
+        "type": "sensitive",
+        "name": "NGA Cookie",
+        "default": "",
+        "hint": "默认留空。需要登录的 NGA 帖子，粘贴浏览器访问 nga.178.com 或 bbs.nga.cn 后请求头里的 Cookie，例如 ngacn0comUser=...; ngacn0comInfo=...。填错或过期会让 NGA 解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "tiktok": {
+        "type": "sensitive",
+        "name": "TikTok Cookie",
+        "default": "",
+        "hint": "默认留空。需要登录的 TikTok 内容，可以粘贴浏览器请求头里的 Cookie（例如 sessionid=...），也可以粘贴 Netscape 格式的 Cookie 文件内容（以 # Netscape HTTP Cookie File 开头）。填错或过期会让 TikTok 解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "instagram": {
+        "type": "sensitive",
+        "name": "Instagram Cookie",
+        "default": "",
+        "hint": "默认留空。需要登录的 Instagram 内容，可以粘贴浏览器请求头里的 Cookie（例如 sessionid=...），也可以粘贴 Netscape 格式的 Cookie 文件内容（以 # Netscape HTTP Cookie File 开头）。填错或过期会让 Instagram 解析失败并提示原因，其他平台和视频理解不受影响。"
+      },
+      "youtube": {
+        "type": "sensitive",
+        "name": "油管 Cookie",
+        "default": "",
+        "hint": "默认留空，公开内容一般可免登录；需要登录（如年龄限制视频）时粘贴 Netscape 格式的 Cookie 文件内容（以 # Netscape HTTP Cookie File 开头）或浏览器请求头里的 Cookie。填错或过期会让油管解析失败并提示原因，其他平台和视频理解不受影响。"
+      }
+    }
+  },
+  "parser_platform_bilibili": {
+    "type": "section",
+    "name": "B站高级选项",
+    "collapsed": true,
+    "hint": "以下选项只影响 parse_link 解析B站，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
+    "fields": {
+      "video_quality": {
+        "type": "string",
+        "name": "视频画质",
+        "default": "_720P",
+        "options": [
+          "_360P",
+          "_480P",
+          "_720P",
+          "_1080P",
+          "_1080P_PLUS",
+          "_1080P_60",
+          "_4K",
+          "HDR",
+          "DOLBY",
+          "_8K",
+          "AI_REPAIR"
+        ],
+        "hint": "默认 _720P。可选 _360P、_480P、_720P、_1080P、_1080P_PLUS（高码率 1080P）、_1080P_60（60 帧）、_4K、HDR、DOLBY、_8K、AI_REPAIR（画质修复）；例如想默认取 1080P 就选 _1080P。未登录时 B站可能只给较低清晰度，常需同时填 B站 Cookie。填了列表外的值，parse_link 会提示这一项不在可选范围；只影响 B站。"
+      },
+      "video_codec_list": {
+        "type": "multi_select",
+        "name": "优先视频编码",
+        "default": [
+          "AVC",
+          "AV1",
+          "HEV"
+        ],
+        "options": [
+          "AVC",
+          "AV1",
+          "HEV"
+        ],
+        "hint": "默认全选 AVC、AV1、HEV。可多选，至少留一项；AVC 兼容性最好，HEV/AV1 更省空间但有些播放器打不开，按你的设备选择，例如只留 AVC。全不选或写了列表外的值，parse_link 会提示并暂停；只影响 B站。"
+      },
+      "block_pcdn": {
+        "type": "switch",
+        "name": "避开 PCDN/MCDN 节点",
+        "default": false,
+        "hint": "默认关闭（false）。开启（true）后，解析下载 B站视频时会避开 PCDN/MCDN 节点，节点异常导致下载失败时可以试试。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响 B站。"
+      }
+    }
+  },
+  "parser_platform_douyin": {
+    "type": "section",
+    "name": "抖音高级选项",
+    "collapsed": true,
+    "hint": "以下选项只影响 parse_link 解析抖音，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
+    "fields": {
+      "video_quality": {
+        "type": "string",
+        "name": "清晰度上限",
+        "default": "auto",
+        "options": [
+          "auto",
+          "720",
+          "1080"
+        ],
+        "hint": "默认 auto（自动选择可用的最高清晰度）。可选 auto、720、1080；例如想固定 720 就选 720。填了列表外的值，parse_link 会提示只能是 auto、720 或 1080；只影响抖音。"
+      }
+    }
+  },
+  "parser_platform_xiaohongshu": {
+    "type": "section",
+    "name": "小红书高级选项",
+    "collapsed": true,
+    "hint": "以下选项只影响 parse_link 解析小红书，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
+    "fields": {
+      "video_codec_list": {
+        "type": "multi_select",
+        "name": "优先视频编码",
+        "default": [
+          "AVC",
+          "HEV"
+        ],
+        "options": [
+          "AVC",
+          "HEV"
+        ],
+        "hint": "默认全选 AVC、HEV。可多选，至少留一项；AVC 兼容性更好，HEV 更省空间。全不选或写了列表外的值，parse_link 会提示并暂停；只影响小红书。"
+      }
+    }
+  },
+  "parser_platform_xiaoheihe": {
+    "type": "section",
+    "name": "小黑盒高级选项",
+    "collapsed": true,
+    "hint": "以下选项只影响 parse_link 解析小黑盒，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
+    "fields": {
+      "show_body_text": {
+        "type": "switch",
+        "name": "正文单独返回为文本",
+        "default": true,
+        "hint": "默认开启（true）。开启后把正文作为单独的文本内容返回；关闭（false）则只按原有图文结构返回。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响小黑盒。"
+      },
+      "use_original_image": {
+        "type": "switch",
+        "name": "取原图",
+        "default": true,
+        "hint": "默认开启（true）。开启后返回原图地址；关闭（false）后返回压缩图。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响小黑盒。"
+      },
+      "mixed_layout": {
+        "type": "switch",
+        "name": "图文混合排版",
+        "default": true,
+        "hint": "默认开启（true）。开启后文字和图片按原顺序混合返回；关闭（false）则把文字和图片分开返回。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响小黑盒。"
+      },
+      "video_send_mode": {
+        "type": "string",
+        "name": "视频保留方式",
+        "default": "first",
+        "options": [
+          "none",
+          "first",
+          "all"
+        ],
+        "hint": "默认 first（只保留第一个视频）。可选 none（不保留视频）、first（保留第一个）、all（保留全部）；例如想拿到所有视频就选 all。填了列表外的值，parse_link 会提示只能是 none、first 或 all；只影响小黑盒。"
+      }
+    }
+  },
+  "parser_platform_zhihu": {
+    "type": "section",
+    "name": "知乎高级选项",
+    "collapsed": true,
+    "hint": "以下选项只影响 parse_link 解析知乎，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
+    "fields": {
+      "card_text_limit": {
+        "type": "integer",
+        "name": "正文最大字数",
+        "default": 2000,
+        "minimum": 0,
+        "hint": "默认 2000。知乎回答/文章转成文本时最多保留多少字，填 0 表示不限制；可填不小于 0 的整数，例如 500。填了负数或非整数，parse_link 会提示并暂停；只影响知乎。"
+      }
+    }
+  },
+  "parser_platform_wechat_article": {
+    "type": "section",
+    "name": "微信公众号高级选项",
+    "collapsed": true,
+    "hint": "以下选项只影响 parse_link 解析微信公众号，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
+    "fields": {
+      "show_cover": {
+        "type": "switch",
+        "name": "包含文章封面",
+        "default": true,
+        "hint": "默认开启（true）。开启后解析结果包含文章封面；关闭（false）则不取封面。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响微信公众号。"
+      },
+      "video_quality": {
+        "type": "string",
+        "name": "清晰度上限",
+        "default": "720",
+        "options": [
+          "270",
+          "480",
+          "720",
+          "1080"
+        ],
+        "hint": "默认 720（最高 720p）。公众号文章里的原生视频只选画面短边不超过这个上限、文件大小和时长也不超限的版本，再从中挑最清晰的一档；没有符合的版本时不返回该视频。可选 270、480、720、1080，例如想优先省流量可填 270；填了列表以外的值，parse_link 会提示只能是 270、480、720 或 1080。只影响微信公众号。"
+      }
+    }
+  },
+  "parser_platform_qzone": {
+    "type": "section",
+    "name": "QQ空间高级选项",
+    "collapsed": true,
+    "hint": "以下选项只影响 parse_link 解析QQ空间，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
+    "fields": {
+      "send_blue_links": {
+        "type": "switch",
+        "name": "附带外链标题和地址",
+        "default": false,
+        "hint": "默认关闭（false）。开启（true）后，会访问正文里的外链并在解析结果的 extra.blue_links 中附上标题和地址；关闭则不额外访问外链。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响 QQ空间。"
+      }
+    }
+  },
+  "parser_platform_allcpp": {
+    "type": "section",
+    "name": "CPP高级选项",
+    "collapsed": true,
+    "hint": "以下选项只影响 parse_link 解析CPP，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
+    "fields": {
+      "show_work_content": {
+        "type": "switch",
+        "name": "显示图文正文",
+        "default": false,
+        "hint": "默认关闭（false）。开启（true）后返回图文正文内容。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响 CPP。"
+      },
+      "text_max_length": {
+        "type": "integer",
+        "name": "图文正文最大字数",
+        "default": 100,
+        "minimum": 0,
+        "hint": "默认 100。图文正文最多保留多少字，填 0 或不填时上游按 100 处理；可填不小于 0 的整数，例如 300。填了负数或非整数，parse_link 会提示并暂停；只影响 CPP。"
+      }
+    }
+  },
+  "parser_platform_pixiv": {
+    "type": "section",
+    "name": "Pixiv高级选项",
+    "collapsed": true,
+    "hint": "以下选项只影响 parse_link 解析Pixiv，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
+    "fields": {
+      "max_page": {
+        "type": "integer",
+        "name": "漫画最多解析页数",
+        "default": 0,
+        "minimum": 0,
+        "hint": "默认 0（不限制页数）。多图或漫画作品最多取多少页，例如填 10 只取前 10 页；可填不小于 0 的整数。超过上限时只返回封面和提示，不下载其余页；填了负数或非整数，parse_link 会提示并暂停；只影响 Pixiv。"
+      }
+    }
+  },
+  "parser_platform_metube": {
+    "type": "section",
+    "name": "油管(Metube)高级选项",
+    "collapsed": true,
+    "hint": "MeTube 是外部下载服务；启用“油管(Metube)”平台后，它会接管 YouTube 链接，YouTube 解析器不再直接处理，因此不熟悉时请把“油管(Metube)”留在“关闭的平台”中。以下选项只在启用 MeTube 后生效，填错只影响 parse_link，视频理解不受影响。",
+    "fields": {
+      "metube_url": {
+        "type": "string",
+        "name": "MeTube 服务地址",
+        "default": "http://127.0.0.1:8081",
+        "hint": "默认 http://127.0.0.1:8081。填 MeTube 服务的 HTTP/HTTPS 地址，支持反向代理子路径，例如 http://192.168.1.10:8081 或 https://example.com/metube；必须以 http:// 或 https:// 开头并包含主机名。填错或服务没启动时，MeTube 解析会失败并提示连接错误；只影响 MeTube。"
+      },
+      "video_quality": {
+        "type": "string",
+        "name": "清晰度上限",
+        "default": "720",
+        "options": [
+          "best",
+          "worst",
+          "2160",
+          "1440",
+          "1080",
+          "720",
+          "480",
+          "360",
+          "240"
+        ],
+        "hint": "默认 720。可选 best、worst、2160、1440、1080、720、480、360、240；例如想尽量清晰就选 1080。填了列表外的值，parse_link 会提示只能从这些选项里选；只影响 MeTube。"
+      },
+      "video_codec": {
+        "type": "string",
+        "name": "目标编码",
+        "default": "h264",
+        "options": [
+          "auto",
+          "h264",
+          "h265",
+          "av1",
+          "vp9"
+        ],
+        "hint": "默认 h264。可选 auto、h264、h265、av1、vp9；例如想尽量兼容常见播放器就选 h264。填了列表外的值，parse_link 会提示只能从这些选项里选；只影响 MeTube。"
+      },
+      "video_format": {
+        "type": "string",
+        "name": "目标文件格式",
+        "default": "mp4",
+        "options": [
+          "mp4",
+          "any",
+          "ios"
+        ],
+        "hint": "默认 mp4。可选 mp4、any、ios；例如需要 iOS 兼容格式时选 ios。填了列表外的值，parse_link 会提示只能从这些选项里选；只影响 MeTube。"
+      },
+      "wait_timeout": {
+        "type": "integer",
+        "name": "最长等待秒数",
+        "default": 600,
+        "minimum": 60,
+        "maximum": 3600,
+        "hint": "默认 600，可填 60-3600 的整数。提交给 MeTube 后最多等多少秒让下载完成；网络慢或视频大可以调大。填了范围外或非整数，parse_link 会提示并暂停；只影响 MeTube。"
+      },
+      "delete_after_fetch": {
+        "type": "switch",
+        "name": "取回后删除 MeTube 记录",
+        "default": true,
+        "hint": "默认开启（true）。取回文件后让 MeTube 删除对应记录；关闭（false）则保留在 MeTube 里。可填 true 或 false；填了其他值，parse_link 会提示只能是开启或关闭。只影响 MeTube。"
+      }
+    }
+  },
+  "parser_platform_tiktok": {
+    "type": "section",
+    "name": "TikTok高级选项",
+    "collapsed": true,
+    "hint": "以下选项只影响 parse_link 解析TikTok，默认值保持上游行为；修改后如果填错，parse_link 会提示具体是哪一项，视频理解不受影响。",
+    "fields": {
+      "video_codec_list": {
+        "type": "multi_select",
+        "name": "优先视频编码",
+        "default": [
+          "AVC",
+          "HEV"
+        ],
+        "options": [
+          "AVC",
+          "HEV"
+        ],
+        "hint": "默认全选 AVC、HEV。可多选，至少留一项；AVC 兼容性更好，HEV 更省空间。全不选或写了列表外的值，parse_link 会提示并暂停；只影响 TikTok。"
+      }
+    }
+  },
+  "section_search": {
+    "type": "section",
+    "name": "链接搜索",
+    "collapsed": true,
+    "hint": "这里控制 search_media 的候选数量、候选图排版和一次搜索（含抓封面、拼图、发送候选图）最多用多少秒。只影响 search_media，不改解析、下载或视频理解；搜索只使用已启用且支持搜索的平台，需要登录的平台仍沿用“平台 Cookie”里手工填写的 Cookie。手工改配置填错时，数值会按下面写明的默认值或边界处理。",
+    "fields": {
+      "result_limit": {
+        "type": "integer",
+        "name": "搜索候选数量",
+        "default": 9,
+        "minimum": 1,
+        "maximum": 18,
+        "hint": "search_media 每次最多返回多少条候选，文字候选和编号候选图使用同一批编号，默认 9，可填 1-18 的整数，例如 9 或 12。填 0 或负数按 1、填得比 18 大按 18、填的不是数字按默认 9 处理。值越大，返回给模型的文字越多、候选图也越高；填小不会关闭搜索。"
+      },
+      "cards_per_row": {
+        "type": "integer",
+        "name": "候选图每行卡片数",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 5,
+        "hint": "编号候选图每行放几张卡片，默认 3（例如 9 条排成 3 行 3 列），可填 1-5 的整数，例如 3 或 4。填小于 1 按 1、大于 5 按 5、填的不是数字按默认 3 处理。只改变候选图排版，不改变候选数量；每行越多图越宽，仍然受本次搜索总预算限制。"
+      },
+      "budget_sec": {
+        "type": "float",
+        "name": "搜索总等待时间（秒）",
+        "default": 45,
+        "minimum": 5,
+        "maximum": 50,
+        "hint": "search_media 一次调用最多用多少秒完成搜索、抓取候选封面、拼图和发送候选图，默认 45，可填 5-50 秒（可带小数，例如 30 或 45），例如 30。时间还受 KiraAI 的工具调用超时限制，不会超过宿主留出的余量。填小于 5 按 5、大于 50 按 50、填的不是数字按默认 45 处理。预算用完会只返回文字候选或跳过候选图；填太小容易拿不到图，填太大仍可能先碰到 KiraAI 的工具超时。"
+      }
+    }
+  },
+  "section_media": {
+    "type": "section",
+    "name": "音视频预处理",
+    "collapsed": true,
+    "fields": {
+      "max_size_mb": {
+        "type": "float",
+        "name": "最大发送体积（MB）",
+        "default": 13,
+        "minimum": 0.5,
+        "maximum": 512,
+        "hint": "OpenAI 兼容接口单次发送给模型的视频或音频体积上限，默认 13，可填 0.5-512 MB（超过 512 按 512 处理），例如 13、64.5 或 512；超过这个体积时按“超限处理方式”处理。超过约 13.5 MB 的视频或音频会从磁盘分块读取并流式发送，不再整段装进 data URI；能否传得更接近 512 MB 还取决于反向代理（如 Nginx、Cloudflare）和模型服务允许的请求体大小。填错值会按默认值或边界处理。"
+      },
+      "compress_max_mb": {
+        "type": "float",
+        "name": "压缩目标体积（MB）",
+        "default": 8,
+        "minimum": 0.2,
+        "maximum": 512,
+        "hint": "使用 OpenAI 兼容接口且“超限处理方式”选择 compress 时，把超限的视频或音频压缩到这个体积以内，默认 8，可填 0.2-512 MB（超过 512 按 512 处理），例如 8 或 64.5；压缩后的文件仍不能超过“最大发送体积”，所以填得比“最大发送体积”还大时以发送上限为准。使用 Gemini 原生接口时，压缩目标改用“Gemini 原生音视频上限”（默认 100 MB）。填错值会按默认值或边界处理。"
+      },
+      "oversize_action": {
+        "type": "string",
+        "name": "超限处理方式",
+        "default": "compress",
+        "options": [
+          "compress",
+          "truncate",
+          "reject"
+        ],
+        "hint": "视频或音频超时长或超体积时：compress=截到时长上限并压到“压缩目标体积”（Gemini 原生接口压到“Gemini 原生音视频上限”）；truncate=截到上限，只压到当前接口的体积上限以内；reject=不处理，直接报错。默认 compress。"
+      },
+      "max_duration_sec": {
+        "type": "float",
+        "name": "视频最大时长（秒）",
+        "default": 2700,
+        "minimum": 1,
+        "maximum": 2700,
+        "hint": "发给模型的视频最长时长，默认 2700（45 分钟），可填 1-2700 秒；超出时按“超限处理方式”压缩、截断或报错，和音频的时长上限分开。"
+      },
+      "compress_crf": {
+        "type": "integer",
+        "name": "压缩 CRF",
+        "default": 30,
+        "minimum": 0,
+        "maximum": 51,
+        "hint": "视频质量参数 CRF，默认 30，可填 0-51；数值越小越清晰、文件也越大。只在需要重新编码压缩时使用。"
+      },
+      "compress_preset": {
+        "type": "string",
+        "name": "压缩速度预设",
+        "default": "veryfast",
+        "options": [
+          "ultrafast",
+          "superfast",
+          "veryfast",
+          "faster",
+          "fast",
+          "medium"
+        ],
+        "hint": "压缩速度预设，默认 veryfast；越靠前的选项压缩越快、文件越大，越靠后压得越小、也越慢。"
+      },
+      "compress_timeout_sec": {
+        "type": "float",
+        "name": "压缩超时（秒）",
+        "default": 600,
+        "minimum": 5,
+        "maximum": 600,
+        "hint": "单次压缩或裁剪视频、音频最多等待多少秒，默认 600（10 分钟），可填 5-600；音视频较大或电脑较慢时可调大，超时会按失败通知返回。"
+      },
+      "ffmpeg_path": {
+        "type": "string",
+        "name": "FFmpeg 路径（可选）",
+        "default": "",
+        "hint": "默认留空，由系统自动查找 ffmpeg 和 ffprobe；也可以填 ffmpeg 可执行文件路径，或同时包含这两个程序的目录，例如 C:\\ffmpeg\\bin 或 /usr/local/bin。填错或系统没装时，提交理解会直接提示缺少 ffmpeg。"
+      },
+      "cache_max_mb": {
+        "type": "float",
+        "name": "压缩缓存上限（MB）",
+        "default": 512,
+        "minimum": 0,
+        "maximum": 10240,
+        "hint": "按源文件内容与压缩策略缓存压缩结果，默认 512，可填 0-10240 MB；填 0 关闭缓存，超限时按最近使用时间清理。缓存位于插件数据目录。"
+      },
+      "send_preview_frame": {
+        "type": "switch",
+        "name": "发送预览帧",
+        "default": true,
+        "hint": "默认开启；视频理解成功后，先向会话发送一张从处理后视频抽取的预览图（适配器支持图片时才会发送）。音频不发送预览图。"
+      },
+      "preview_max_width": {
+        "type": "integer",
+        "name": "预览帧最大宽度（px）",
+        "default": 960,
+        "minimum": 160,
+        "maximum": 1920,
+        "hint": "预览帧按比例缩放后的最大宽度，默认 960，可填 160-1920 像素。"
+      },
+      "audio_max_duration_sec": {
+        "type": "float",
+        "name": "音频最大时长（秒）",
+        "default": 2700,
+        "minimum": 1,
+        "maximum": 30240,
+        "hint": "发给模型的音频最长时长，默认 2700（45 分钟），可填 1-30240 秒（约 8.4 小时，官方音频理解上限）；超出时按“超限处理方式”压缩、截断或报错，和视频的时长上限分开。填小于 1 按 1、大于 30240 按 30240、非数字按 2700 处理。"
+      }
+    }
+  },
+  "section_tasks": {
+    "type": "section",
+    "name": "异步任务",
+    "collapsed": true,
+    "fields": {
+      "max_parallel_global": {
+        "type": "integer",
+        "name": "全局并发任务数",
+        "default": 2,
+        "minimum": 1,
+        "maximum": 8,
+        "hint": "同时运行的音视频理解任务上限，默认 2，可填 1-8；超出会排队。"
+      },
+      "max_parallel_per_session": {
+        "type": "integer",
+        "name": "单会话并发任务数",
+        "default": 1,
+        "minimum": 1,
+        "maximum": 4,
+        "hint": "同一会话同时运行的音视频理解任务上限，默认 1，可填 1-4。"
+      },
+      "queue_timeout_sec": {
+        "type": "float",
+        "name": "排队超时（秒）",
+        "default": 300,
+        "minimum": 5,
+        "maximum": 3600,
+        "hint": "音视频理解任务等待并发槽位的最长时间，默认 300，可填 5-3600 秒；超时会以失败通知返回。"
+      },
+      "task_timeout_sec": {
+        "type": "float",
+        "name": "任务超时（秒）",
+        "default": 3600,
+        "minimum": 30,
+        "maximum": 3600,
+        "hint": "单个音视频理解任务从开始处理到结束的最长时间，默认 3600（1 小时），可填 30-3600 秒；超时会按失败通知返回。"
+      },
+      "task_keep_minutes": {
+        "type": "integer",
+        "name": "任务记录保留（分钟）",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 1440,
+        "hint": "内存中保留已完成任务记录用于排查的时间，默认 30，可填 1-1440 分钟；不保存到磁盘。"
+      },
+      "max_result_chars": {
+        "type": "integer",
+        "name": "结果最大字符数",
+        "default": 8000,
+        "minimum": 500,
+        "maximum": 30000,
+        "hint": "注入主模型的视频或音频理解结论最大字符数，默认 8000，可填 500-30000；超出会被截断。"
+      }
+    }
+  },
+  "section_cache": {
+    "type": "section",
+    "name": "自动缓存与追问",
+    "collapsed": true,
+    "fields": {
+      "scope": {
+        "type": "string",
+        "name": "自动缓存视频的范围",
+        "default": "mentioned",
+        "options": [
+          "off",
+          "mentioned",
+          "batch",
+          "all"
+        ],
+        "hint": "收到含视频的消息时，是否在后台先把视频存到插件数据目录，供 video_understand 用 local_path 读取。默认 mentioned：只处理同一批消息里被 @、引用了机器人或是私聊的消息；选 batch 会处理同一批消息里的全部视频（包括没有 @ 机器人的群消息）；选 all 会逐条处理每条收到的消息；选 off 关闭自动缓存，也不会向模型提示缓存路径。bot 自己发的消息不缓存，缓存只下载文件并在当前请求里给出路径，不会自动分析、发聊天消息或调用模型。填了不认识的值按 mentioned 处理。"
+      },
+      "max_file_mb": {
+        "type": "float",
+        "name": "单个自动缓存视频上限（MB）",
+        "default": 20,
+        "minimum": 1,
+        "maximum": 1024,
+        "hint": "自动缓存单个视频的最大体积，默认 20，可填 1-1024 MB；超过会放弃这次缓存，不会压缩或截断，失败只写插件日志、不会主动发聊天消息。这里的限制只用于自动缓存；AI 用 video_understand 直接处理链接或本地文件时，受“安全与限制”里的下载/本地体积上限约束。要自动缓存并理解 512 MB 的视频，请把这里改成 512 或更大；默认 20 只适用于较小的视频。填小于 1 按 1、大于 1024 按 1024、非数字按 20 处理。"
+      },
+      "max_total_mb": {
+        "type": "float",
+        "name": "自动缓存总空间上限（MB）",
+        "default": 2048,
+        "minimum": 0,
+        "maximum": 20480,
+        "hint": "自动缓存目录最多占用多少 MB，默认 2048（2 GB），可填 0-20480；填 0 表示不限制总量。空间不够时会从最久没改动的文件开始删除没被当前缓存提示引用的视频，腾出空间；仍然不够时放弃这次缓存并只写日志，不会删除缓存目录之外的文件。填小于 0 按 0、大于 20480 按 20480、非数字按 2048 处理。"
+      },
+      "ttl_hours": {
+        "type": "float",
+        "name": "自动缓存保留时间（小时）",
+        "default": 24,
+        "minimum": 0.1,
+        "maximum": 720,
+        "hint": "自动缓存的视频最多保留多少小时，默认 24，可填 0.1-720（可以填小数，例如 0.5 表示半小时）。每次插件启动会先清空整个自动缓存目录；运行中会定时（最短每分钟、最长每小时）检查并删除过期文件，仍被当前缓存记录引用的文件暂时保留。填小于 0.1 按 0.1、大于 720 按 720、非数字按 24 处理。把“自动缓存视频的范围”设为 off 时不启动定时清理，但下次启动时仍会清空目录。"
+      },
+      "session_ttl_hours": {
+        "type": "float",
+        "name": "追问会话保留时间（小时）",
+        "default": 24,
+        "minimum": 1,
+        "maximum": 48,
+        "hint": "video_understand 成功返回的 session_id 多久内可以继续在同一聊天追问同一段视频或音频，默认 24，可填 1-48。会话只保存在内存里，插件重启后失效；过期会话会在下次调用 video_understand 或插件退出时清理它保存的音视频副本和已上传的 Gemini 文件。只引用用户本地文件的会话不会删除原文件；原文件被删或移走后，追问会提示重新提交。填小于 1 按 1、大于 48 按 48、非数字按 24 处理。"
+      },
+      "session_max_count": {
+        "type": "integer",
+        "name": "最多保留的追问会话数",
+        "default": 20,
+        "minimum": 1,
+        "maximum": 1000,
+        "hint": "最多同时保留多少条追问会话，默认 20，可填 1-1000。超过时会按创建时间移除最早的会话，并清理它保存的音视频副本和已上传的 Gemini 文件；旧 session_id 之后不能再用。填小于 1 按 1、大于 1000 按 1000、非数字按 20 处理。"
+      }
+    }
+  },
+  "section_security": {
+    "type": "section",
+    "name": "安全与限制",
+    "collapsed": true,
+    "fields": {
+      "allowed_video_dirs": {
+        "type": "list",
+        "name": "允许读取的本地目录",
+        "default": [],
+        "hint": "允许 local_path 读取的额外绝对目录，默认空；每项填一个路径，例如 D:\\\\Videos 或 /home/me/videos。填相对路径会被忽略，目录外路径会被拒绝读取；插件自己的数据目录始终允许。支持本地视频或音频文件。"
+      },
+      "max_download_mb": {
+        "type": "float",
+        "name": "最大下载体积（MB）",
+        "default": 500,
+        "minimum": 1,
+        "maximum": 1024,
+        "hint": "通过链接下载视频或音频时的最大体积，默认 500，可填 1-1024 MB；超过会中止并删除临时文件。直链下载和解析器回退下载都受这个值限制。如果要经 parse_link 下载接近 512 MB 的视频，请把这里设为 512 或更大；默认 500 会先拦下超过 500 MB 的下载。"
+      },
+      "max_local_mb": {
+        "type": "float",
+        "name": "最大本地文件体积（MB）",
+        "default": 1024,
+        "minimum": 1,
+        "maximum": 10240,
+        "hint": "允许读取的本地视频或音频文件最大体积，默认 1024，可填 1-10240 MB；超过会在提交前被拒绝。默认 1024 已能读取 512 MB 的本地文件。"
+      },
+      "request_timeout_sec": {
+        "type": "float",
+        "name": "普通请求超时（秒）",
+        "default": 30,
+        "minimum": 3,
+        "maximum": 300,
+        "hint": "单个 HTTP 请求（解析接口、重定向等）的超时时间，默认 30，可填 3-300 秒。"
+      },
+      "download_timeout_sec": {
+        "type": "float",
+        "name": "单次媒体下载请求超时（秒）",
+        "default": 300,
+        "minimum": 10,
+        "maximum": 3600,
+        "hint": "单次 HTTP 下载请求的超时时间，默认 300，可填 10-3600 秒；重试、换备用地址或 B 站换 HTML5 地址时会重新计时。整个后台任务还受任务总超时限制，同步解析还受 KiraAI 工具调用超时限制。"
+      },
+      "max_redirects": {
+        "type": "integer",
+        "name": "最大重定向次数",
+        "default": 3,
+        "minimum": 0,
+        "maximum": 10,
+        "hint": "每次解析/下载允许跟随的 HTTP 重定向次数，默认 3，可填 0-10。"
+      },
+      "allow_private_hosts": {
+        "type": "switch",
+        "name": "允许访问内网/环回地址",
+        "default": false,
+        "hint": "默认关闭，开启后会允许访问解析到内网或本机地址的链接；只在信任内网视频源或本地测试时开启，否则可能被用来访问内网服务。"
+      },
+      "fake_ip_compat": {
+        "type": "switch",
+        "name": "兼容代理的 fake-IP 地址",
+        "default": true,
+        "hint": "默认开启。代理的 TUN/虚拟网卡模式常把域名解析到 fake-IP（默认网段 198.18.0.0/15）；开启后，插件遇到这类地址会改用下面的独立 DoH 查询该域名，只有查到的地址全部是公网地址才放行。DoH 超时、网络错误、返回非 0 状态、响应截断或查到内网/保留地址都会拒绝，不会退回放行。关闭后按原来的严格规则处理，解析到 fake-IP 也会拒绝。它不会放开字面内网 IP、localhost 或 .local/.internal 域名；开关填错时按开启处理。"
+      },
+      "fake_ip_cidrs": {
+        "type": "list",
+        "name": "fake-IP 网段",
+        "default": ["198.18.0.0/15"],
+        "hint": "代理 fake-IP 池的 CIDR 网段，默认填 198.18.0.0/15（覆盖 Clash 常见的 198.18.0.1/16），每项一个，例如 198.18.0.0/15 或 fc00::/18。只填代理的 fake-IP 池，不要填 10.0.0.0/8、192.168.0.0/16、127.0.0.0/8 等真实内网/环回网段；只有解析结果全部落在这些网段时才用 DoH 复核。非 CIDR、空项和重复项会被忽略并在日志记录；全部无效或清空列表时不再放行 fake-IP 域名（直接拒绝）。"
+      },
+      "fake_ip_doh_urls": {
+        "type": "list",
+        "name": "fake-IP 复核 DoH 地址",
+        "default": ["https://dns.alidns.com/resolve", "https://doh.pub/dns-query"],
+        "hint": "用于复核 fake-IP 域名的独立 DNS-over-HTTPS（JSON）接口，按顺序尝试，返回的地址全部是公网单播地址才放行。默认 https://dns.alidns.com/resolve 和 https://doh.pub/dns-query；每项必须是 https:// 地址，可自行换成可信 DoH JSON 接口，例如 https://dns.alidns.com/resolve。http://、缺主机名或带 #fragment 的地址会被忽略并在日志记录；列表清空或全部无效时 fake-IP 域名一律拒绝。必须同时满足代理的 fake-IP 网段与这里的真实公网解析结果才会放行，DoH 本身不可用会拒绝访问。"
+      }
+    }
+  }
+}
