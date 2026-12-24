@@ -18,7 +18,7 @@ from typing import Any
 import httpx
 
 from .direct_download import download_direct_media
-from .errors import InsightError
+from .errors import CredentialRequiredError, InsightError
 from .links import first_url
 from .parser_engine.models import (
     AudioContent,
@@ -291,6 +291,8 @@ async def probe_direct_link(
         raise InsightError(_network_reason(exc)) from exc
     try:
         status = response.status_code
+        if status == 401:
+            raise CredentialRequiredError(_status_reason(status))
         if status not in (200, 206):
             raise InsightError(_status_reason(status))
         content_type = _normalize_content_type(response.headers.get("content-type"))
@@ -477,6 +479,16 @@ def _sanitize_log_text(value: Any) -> str:
     return clean_text(text, 400)[0]
 
 
+def _ytdlp_requires_credentials(exc: Exception) -> bool:
+    """判断 yt-dlp 异常是否明确要求登录或 Cookie。"""
+    message = str(exc)
+    match = _STATUS_RE.search(message)
+    if match:
+        return int(match.group(1)) == 401
+    lowered = message.lower()
+    return any(word in lowered for word in ("sign in", "login", "log in", "cookies"))
+
+
 def _ytdlp_failure_reason(exc: Exception, logger: Any = None) -> str:
     message = str(exc)
     if logger is not None:
@@ -551,7 +563,10 @@ async def _parse_with_ytdlp(
     try:
         raw = await downloader.extract_raw(url, no_warnings=True)
     except Exception as exc:
-        raise InsightError(_ytdlp_failure_reason(exc, logger)) from exc
+        reason = _ytdlp_failure_reason(exc, logger)
+        if _ytdlp_requires_credentials(exc):
+            raise CredentialRequiredError(reason) from exc
+        raise InsightError(reason) from exc
     if not isinstance(raw, dict) or not raw:
         raise InsightError("yt-dlp 没有从这个链接提取到可下载的视频信息")
     if _is_playlist(raw):
@@ -583,9 +598,12 @@ async def _parse_with_ytdlp(
     try:
         source = downloader.download_video_relaxed(url)
     except Exception as exc:
-        raise InsightError(
-            "无法为 yt-dlp 兜底结果创建下载计划：" + _ytdlp_failure_reason(exc, logger)
-        ) from exc
+        reason = "无法为 yt-dlp 兜底结果创建下载计划：" + _ytdlp_failure_reason(
+            exc, logger
+        )
+        if _ytdlp_requires_credentials(exc):
+            raise CredentialRequiredError(reason) from exc
+        raise InsightError(reason) from exc
     wrapped = _wrap_video_source(
         source,
         max_duration_sec=max_duration_sec,

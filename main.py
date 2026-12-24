@@ -66,6 +66,15 @@ from .core.media import (
     probe_media,
     resolve_ffmpeg_tools,
 )
+from .core.parse_feedback import (
+    LINK_UNAVAILABLE_ERROR,
+    LINK_UNAVAILABLE_TOOL_ERROR,
+    SEND_LINK_UNAVAILABLE_GUIDANCE,
+    is_credential_failure,
+    is_neutral_link_unavailable,
+    link_unavailable_notification_guidance,
+    log_credential_failure,
+)
 from .core.parse_media import (
     MAX_PARSE_DOWNLOADS,
     ParseDownloadReport,
@@ -269,6 +278,8 @@ def _build_send_notification_prompt(facts: dict[str, Any]) -> str:
             "后台媒体发送任务已成功。请根据 sent_media 用自然语言告诉用户已发送的媒体；"
             "不要在本轮调用工具、重复提交发送任务或重发媒体。"
         )
+    elif is_neutral_link_unavailable(str(facts.get("error") or "")):
+        guidance = SEND_LINK_UNAVAILABLE_GUIDANCE
     else:
         guidance = (
             "后台媒体发送任务最终失败。请根据 requested_media、sent_media、failed、"
@@ -341,6 +352,8 @@ def build_notification_prompt(facts: dict[str, Any]) -> str:
             f"任务已取消。请如实告诉用户任务被取消，不要编造{media_noun}内容；"
             "不要在本轮调用工具或重发文件。"
         )
+    elif is_neutral_link_unavailable(str(facts.get("error") or "")):
+        guidance = link_unavailable_notification_guidance(media_noun)
     else:
         guidance = (
             f"任务失败。请根据 error 字段把失败原因如实告诉用户，不要编造{media_noun}内容；"
@@ -2361,6 +2374,9 @@ class VideoInsightPlugin(BasePlugin):
                     )
                 return f"链接解析失败：{message}"
             except (ParseException, InsightError) as exc:
+                if is_credential_failure(exc):
+                    log_credential_failure(exc, logger=logger, context="parse_link")
+                    return LINK_UNAVAILABLE_TOOL_ERROR
                 return f"链接解析失败：{self._short_error(exc)}"
             except asyncio.TimeoutError:
                 return (
@@ -3322,6 +3338,11 @@ class VideoInsightPlugin(BasePlugin):
                     ) from exc
                 raise InsightError(f"链接解析失败：{message}") from exc
             except (ParseException, InsightError) as exc:
+                if is_credential_failure(exc):
+                    log_credential_failure(
+                        exc, logger=logger, context="video_understand parse"
+                    )
+                    raise InsightError(LINK_UNAVAILABLE_ERROR) from exc
                 raise InsightError(f"链接解析失败：{self._short_error(exc)}") from exc
             except TimeoutError as exc:
                 raise InsightError("解析链接时上游请求超时，请稍后重试") from exc
@@ -4073,6 +4094,9 @@ class VideoInsightPlugin(BasePlugin):
                     ) from exc
                 raise InsightError(f"链接解析失败：{message}") from exc
             except (ParseException, InsightError) as exc:
+                if is_credential_failure(exc):
+                    log_credential_failure(exc, logger=logger, context="send_media parse")
+                    raise InsightError(LINK_UNAVAILABLE_ERROR) from exc
                 raise InsightError(f"链接解析失败：{self._short_error(exc)}") from exc
             except asyncio.TimeoutError as exc:
                 raise InsightError(

@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from video_insight_plugin.core.errors import InsightError
+from video_insight_plugin.core.errors import CredentialRequiredError, InsightError
 from video_insight_plugin.core.parse_fallback import (
     DirectLinkProbe,
     parse_unmatched_link,
@@ -232,6 +232,16 @@ def test_probe_direct_link_reports_http_status_with_readable_reason(
 
     http = SafeHTTP(transport=httpx.MockTransport(handler))
     with pytest.raises(InsightError, match=match):
+        _probe(http, _VIDEO_URL)
+
+
+def test_probe_direct_link_marks_401_as_credential_failure() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(401, text="error")
+
+    http = SafeHTTP(transport=httpx.MockTransport(handler))
+    with pytest.raises(CredentialRequiredError, match="需要登录"):
         _probe(http, _VIDEO_URL)
 
 
@@ -796,7 +806,7 @@ def test_parse_unmatched_link_maps_ytdlp_failure_and_redacts_query_secrets(
     async def scenario() -> None:
         http = SafeHTTP(transport=httpx.MockTransport(handler))
         try:
-            with pytest.raises(InsightError, match="拒绝访问（HTTP 403）"):
+            with pytest.raises(InsightError, match="拒绝访问（HTTP 403）") as exc_info:
                 await parse_unmatched_link(
                     _Service(),
                     "https://93.184.216.34/watch",
@@ -811,6 +821,7 @@ def test_parse_unmatched_link_maps_ytdlp_failure_and_redacts_query_secrets(
                     temp_dir=tmp_path,
                     logger=logger,
                 )
+            assert not isinstance(exc_info.value, CredentialRequiredError)
         finally:
             await http.aclose()
 
@@ -818,6 +829,136 @@ def test_parse_unmatched_link_maps_ytdlp_failure_and_redacts_query_secrets(
     logged = "\n".join(logger.messages)
     assert "supersecret" not in logged
     assert "abc" not in logged
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_reason"),
+    [
+        (
+            "ERROR: unable to download https://example.com/v?token=supersecret&sig=abc "
+            "HTTP Error 401: Unauthorized",
+            "需要登录",
+        ),
+        (
+            "ERROR: Sign in to confirm your age. Use cookies or login",
+            "需要登录或 Cookie",
+        ),
+    ],
+)
+def test_parse_unmatched_link_marks_ytdlp_credential_failures(
+    tmp_path: Path, message: str, expected_reason: str
+) -> None:
+    body = b"<!DOCTYPE html><html><body>page</body></html>"
+    logger = _RecordingLogger()
+    downloader = _FakeYtDlpDownloader(error=RuntimeError(message))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(
+            200, headers={"content-type": "text/html"}, content=body
+        )
+
+    async def scenario() -> None:
+        http = SafeHTTP(transport=httpx.MockTransport(handler))
+        try:
+            with pytest.raises(CredentialRequiredError) as exc_info:
+                await parse_unmatched_link(
+                    _Service(),
+                    "https://93.184.216.34/watch",
+                    platform="",
+                    http=http,
+                    ytdlp_fallback_enabled=True,
+                    get_ytdlp_downloader=_async_getter(downloader),
+                    max_bytes=1024,
+                    max_duration_sec=0,
+                    download_timeout_sec=5.0,
+                    ffmpeg_path="",
+                    temp_dir=tmp_path,
+                    logger=logger,
+                )
+            assert expected_reason in str(exc_info.value)
+            assert "supersecret" not in str(exc_info.value)
+        finally:
+            await http.aclose()
+
+    asyncio.run(scenario())
+    assert all("supersecret" not in item for item in logger.messages)
+
+
+class _PlanFailingDownloader:
+    def __init__(self, raw: dict[str, Any], error: Exception) -> None:
+        self.raw = raw
+        self.error = error
+        self.plan_calls: list[str] = []
+
+    async def extract_raw(self, url: str, **kwargs: Any) -> dict[str, Any]:
+        del url, kwargs
+        return self.raw
+
+    def download_video_relaxed(self, url: str) -> MediaSource:
+        self.plan_calls.append(url)
+        raise self.error
+
+
+def test_parse_unmatched_link_marks_ytdlp_plan_credential_failures(
+    tmp_path: Path,
+) -> None:
+    body = b"<!DOCTYPE html><html><body>page</body></html>"
+    downloader = _PlanFailingDownloader(
+        {"title": "测试视频", "url": "https://media.example/video.mp4"},
+        RuntimeError("ERROR: unable to access page: HTTP Error 401: Unauthorized"),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(
+            200, headers={"content-type": "text/html"}, content=body
+        )
+
+    async def scenario() -> None:
+        http = SafeHTTP(transport=httpx.MockTransport(handler))
+        try:
+            with pytest.raises(
+                CredentialRequiredError,
+                match="无法为 yt-dlp 兜底结果创建下载计划",
+            ):
+                await parse_unmatched_link(
+                    _Service(),
+                    "https://93.184.216.34/watch",
+                    platform="",
+                    http=http,
+                    ytdlp_fallback_enabled=True,
+                    get_ytdlp_downloader=_async_getter(downloader),
+                    max_bytes=1024,
+                    max_duration_sec=0,
+                    download_timeout_sec=5.0,
+                    ffmpeg_path="",
+                    temp_dir=tmp_path,
+                )
+        finally:
+            await http.aclose()
+
+    asyncio.run(scenario())
+    assert downloader.plan_calls == ["https://93.184.216.34/watch"]
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("ERROR: HTTP Error 401: Unauthorized", True),
+        ("ERROR: HTTP Error 403: Forbidden; please sign in", False),
+        ("ERROR: Please sign in to confirm your age", True),
+        ("ERROR: Login required", True),
+        ("ERROR: Use cookies to access this video", True),
+        ("ERROR: The request timed out", False),
+    ],
+)
+def test_ytdlp_requires_credentials_checks_status_before_wording(
+    message: str, expected: bool
+) -> None:
+    from video_insight_plugin.core.parse_fallback import _ytdlp_requires_credentials
+
+    assert _ytdlp_requires_credentials(RuntimeError(message)) is expected
 
 
 def test_ytdlp_failure_reason_maps_missing_ffmpeg() -> None:

@@ -29,8 +29,15 @@ from _support import (
 from core.chat.message_elements import File, Image, Record, Video
 from video_insight_plugin import main as plugin_main
 from video_insight_plugin.core.dedupe import RecentCallDeduper
+from video_insight_plugin.core.parse_feedback import (
+    LINK_UNAVAILABLE_ERROR,
+    SEND_LINK_UNAVAILABLE_GUIDANCE,
+)
 from video_insight_plugin.core.parse_media import select_send_media
-from video_insight_plugin.core.parser_engine.exception import UnsupportedLinkError
+from video_insight_plugin.core.parser_engine.exception import (
+    LoginRequiredError,
+    UnsupportedLinkError,
+)
 from video_insight_plugin.core.parser_engine.models import (
     AudioContent,
     FileContent,
@@ -633,6 +640,97 @@ def test_send_mode_parse_failure_notifies_model_and_logs_once(
             assert "status=failed" in text
             assert "requested=video" in text
             assert f"error={expected_error}" in text
+
+    asyncio.run(scenario())
+
+
+def test_send_mode_credential_parse_failure_hides_configuration_hints(
+    tmp_path, ffmpeg_tools, monkeypatch
+):
+    detail = (
+        "视频号解析需要配置「腾讯元宝」Cookie："
+        "Cookie: SESSDATA=topsecret; 登录 yuanbao.tencent.com 后填入插件配置"
+    )
+
+    async def scenario():
+        logger = _RecordingLogger()
+        monkeypatch.setattr(plugin_main, "logger", logger)
+        fake = DelayedParserService(parse_error=LoginRequiredError(detail))
+        async with _running(tmp_path, ffmpeg_tools, fake, supported=SUPPORTED) as (
+            plugin,
+            ctx,
+            event,
+        ):
+            ack = await plugin._tool_parse_link(event, url=URL, send_media=["video"])
+            assert ack.startswith("已把发送这个链接里的视频的任务交给后台")
+            record = _only_record(plugin)
+            await plugin._tasks.wait_for_completion(record.task_id, timeout=5.0)
+            assert record.status == "failed"
+            assert record.error == LINK_UNAVAILABLE_ERROR
+            assert len(ctx.event_bus.events) == 1
+            notice = ctx.event_bus.events[0]
+            facts = _send_facts(notice)
+            assert facts["error"] == LINK_UNAVAILABLE_ERROR
+            assert facts["requested_media"] == ["video"]
+            assert facts["sent_media"] == []
+            chain_text = notice.message.chain.message_list[0].text
+            assert "媒体发送任务失败或结果未确认" in chain_text
+            for forbidden in (
+                "腾讯元宝",
+                "Cookie",
+                "yuanbao.tencent.com",
+                "插件配置",
+                "topsecret",
+            ):
+                assert forbidden not in chain_text
+                assert forbidden not in str(facts)
+
+            prompts = []
+            await plugin._inject_video_insight(
+                notice, SimpleNamespace(user_prompt=prompts)
+            )
+            assert len(prompts) == 1
+            prompt = prompts[0]
+            assert prompt.persist is False
+            assert prompt.name == "video_insight_result"
+            assert SEND_LINK_UNAVAILABLE_GUIDANCE in prompt.content
+            assert "请根据 requested_media" not in prompt.content
+            assert "请根据 requested_media、sent_media" not in prompt.content
+            assert "不要声称已经发出媒体" in prompt.content
+            assert "不要解释登录、账号或后台设置" in prompt.content
+            assert "不要主动提供其他替代方式" in prompt.content
+            assert "不要在本轮调用工具、重复提交发送任务或重发媒体" in (
+                prompt.content
+            )
+            for forbidden in (
+                "腾讯元宝",
+                "Cookie",
+                "yuanbao.tencent.com",
+                "插件配置",
+                "topsecret",
+            ):
+                assert forbidden not in prompt.content
+
+            assert ctx.sent == []
+            assert ctx.publish_notice_calls == []
+            credential_logs = [
+                text
+                for level, text in logger.entries
+                if text.startswith(
+                    "Video Insight hid a credential parse failure "
+                    "(send_media parse):"
+                )
+            ]
+            assert len(credential_logs) == 1
+            assert "LoginRequiredError" in credential_logs[0]
+            assert "腾讯元宝" in credential_logs[0]
+            assert "topsecret" not in credential_logs[0]
+            outcome_logs = _send_outcome_logs(logger)
+            assert len(outcome_logs) == 1
+            level, text = outcome_logs[0]
+            assert level == "warning"
+            assert f"error={LINK_UNAVAILABLE_ERROR}" in text
+            assert "腾讯元宝" not in text
 
     asyncio.run(scenario())
 

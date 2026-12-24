@@ -16,6 +16,10 @@ class InsightError(Exception):
         super().__init__(text)
 
 
+class CredentialRequiredError(InsightError):
+    """登录或 Cookie 等凭据不足的解析失败，对模型只显示中立说明。"""
+
+
 class TaskRejected(InsightError):
     """Raised when the plugin cannot accept a new background task."""
 

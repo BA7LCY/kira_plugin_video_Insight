@@ -14,10 +14,13 @@ import pytest
 pytest.importorskip("core.plugin")
 
 from video_insight_plugin import main as plugin_main
-from video_insight_plugin.core.errors import InsightError
+from video_insight_plugin.core.errors import CredentialRequiredError, InsightError
+from video_insight_plugin.core.parse_feedback import LINK_UNAVAILABLE_TOOL_ERROR
 from video_insight_plugin.core.parser_engine.exception import (
+    LoginRequiredError,
     ParseException,
     UnsupportedLinkError,
+    VerificationRequiredError,
 )
 from video_insight_plugin.core.parser_engine.models import (
     Author,
@@ -439,6 +442,10 @@ def test_parse_link_maps_parser_errors_to_readable_messages(tmp_path, ffmpeg_too
                 "链接解析失败：平台未启用或不存在: x",
             ),
             (ParseException("解析失败"), "链接解析失败：解析失败"),
+            (
+                VerificationRequiredError("需要完成验证码验证"),
+                "链接解析失败：需要完成验证码验证",
+            ),
             (InsightError("自定义错误"), "链接解析失败：自定义错误"),
             (
                 asyncio.TimeoutError(),
@@ -466,6 +473,63 @@ def test_parse_link_maps_parser_errors_to_readable_messages(tmp_path, ffmpeg_too
             await plugin.terminate()
 
     asyncio.run(scenario())
+
+
+def test_parse_link_hides_credential_failures_and_logs_detail(
+    tmp_path, ffmpeg_tools, monkeypatch
+):
+    detail = "视频号解析需要配置「腾讯元宝」Cookie：登录 yuanbao.tencent.com 复制 Cookie"
+    logged = []
+
+    def record_failure(exc, *, logger, context):
+        del logger
+        logged.append((type(exc), context, str(exc)))
+
+    monkeypatch.setattr(plugin_main, "log_credential_failure", record_failure)
+
+    async def scenario():
+        ctx = FakePluginContext(tmp_path / "data")
+        plugin = await start_plugin(ctx, _config(ffmpeg_tools))
+        failures = [
+            LoginRequiredError(detail),
+            ParseException("接口要求先登录"),
+            CredentialRequiredError("直链需要 Cookie"),
+        ]
+        try:
+            for error in failures:
+                fake = FakeParserService(
+                    _douyin_result(),
+                    platforms=["douyin"],
+                    parse_error=error,
+                )
+                with _use_parser(plugin, fake):
+                    output = await plugin._tool_parse_link(
+                        None, url="https://example.test/1"
+                    )
+                assert output == LINK_UNAVAILABLE_TOOL_ERROR
+                for forbidden in (
+                    "腾讯元宝",
+                    "Cookie",
+                    "yuanbao.tencent.com",
+                    "插件配置",
+                    "录屏",
+                    "口述",
+                ):
+                    assert forbidden not in output
+                assert fake.parse_calls == [
+                    {"text": "https://example.test/1", "platform_name": None}
+                ]
+                assert fake.load_calls == []
+                assert ctx.event_bus.events == []
+        finally:
+            await plugin.terminate()
+
+    asyncio.run(scenario())
+    assert logged == [
+        (LoginRequiredError, "parse_link", detail),
+        (ParseException, "parse_link", "接口要求先登录"),
+        (CredentialRequiredError, "parse_link", "直链需要 Cookie"),
+    ]
 
 
 def test_parse_link_leaves_timeout_to_kira_host(tmp_path, ffmpeg_tools):

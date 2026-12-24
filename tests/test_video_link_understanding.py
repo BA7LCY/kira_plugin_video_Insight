@@ -27,7 +27,9 @@ from _support import (
 from core.chat import MessageChain
 from core.chat.message_elements import Reply, Video
 from video_insight_plugin import main as plugin_main
+from video_insight_plugin.core.parse_feedback import LINK_UNAVAILABLE_ERROR
 from video_insight_plugin.core.parse_output import UNDERSTAND_PARSE_PREFIX
+from video_insight_plugin.core.parser_engine.exception import LoginRequiredError
 from video_insight_plugin.core.parser_engine.models import (
     MediaSource,
     MediaUpdate,
@@ -198,6 +200,79 @@ def _split_parse(output: str) -> tuple[str, dict, str]:
 
 def _records(plugin, kind: str) -> list:
     return [record for record in plugin._tasks._records.values() if record.kind == kind]
+
+
+def test_video_understand_hides_credential_failure_in_notification(
+    tmp_path, sample_video, ffmpeg_tools, monkeypatch
+):
+    detail = (
+        "视频号解析需要配置「腾讯元宝」Cookie："
+        "Cookie: SESSDATA=topsecret; 登录 yuanbao.tencent.com 后填入插件配置"
+    )
+    logged = []
+
+    def record_failure(exc, *, logger, context):
+        del logger
+        logged.append((type(exc), context, str(exc)))
+
+    monkeypatch.setattr(plugin_main, "log_credential_failure", record_failure)
+
+    async def scenario():
+        with local_vision_server(
+            video_bytes=sample_video.read_bytes(), answer="不应调用视觉模型"
+        ) as server:
+            adapter = FakeAdapter()
+            ctx = FakePluginContext(tmp_path / "data", adapter)
+            plugin = await start_plugin(
+                ctx, _config(ffmpeg_tools, base_url=server.vision_base_url)
+            )
+            result, _source = _video_result()
+            fake = FakeParser(
+                result,
+                match="douyin",
+                parse_error=LoginRequiredError(detail),
+            )
+            try:
+                with _patched(plugin, "_parser", fake):
+                    event = make_batch_event(adapter)
+                    ack = await plugin._tool_video_understand(
+                        event, url=DOUYIN_URL, question="这个视频说了什么？"
+                    )
+                    assert "视频理解任务已提交" in ack
+                    assert plugin_main.TASK_ACCEPTED_GUIDANCE in ack
+                    task_id = task_id_from_ack(ack)
+                    record = plugin._tasks.get(task_id)
+                    await plugin._tasks.wait_for_completion(task_id, timeout=20)
+                    assert record.status == "failed"
+                    assert record.error == LINK_UNAVAILABLE_ERROR
+                    assert fake.match_calls == [DOUYIN_URL]
+                    assert len(ctx.event_bus.events) == 1
+                    facts = _facts(ctx)
+                    assert facts["error"] == LINK_UNAVAILABLE_ERROR
+                    assert ctx.sent == []
+                    assert ctx.publish_notice_calls == []
+
+                    prompt = plugin_main.build_notification_prompt(facts)
+                    assert "这个链接暂时打不开" in prompt
+                    assert "请只用一句自然的话" in prompt
+                    assert "不要解释登录、账号或后台设置" in prompt
+                    assert "不要主动提供其他替代方式" in prompt
+                    assert "不要编造视频内容" in prompt
+                    assert "不要在本轮调用工具或重发媒体" in prompt
+                    assert "请根据 error 字段" not in prompt
+                    for forbidden in (
+                        "腾讯元宝",
+                        "Cookie",
+                        "yuanbao.tencent.com",
+                        "插件配置",
+                        "topsecret",
+                    ):
+                        assert forbidden not in prompt
+            finally:
+                await plugin.terminate()
+
+    asyncio.run(scenario())
+    assert logged == [(LoginRequiredError, "video_understand parse", detail)]
 
 
 def test_video_understand_platform_link_parses_and_downloads_once(
