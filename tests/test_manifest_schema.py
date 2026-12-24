@@ -106,7 +106,7 @@ def test_manifest_declares_expected_plugin_identity():
     manifest = _load_json("manifest.json")
     assert manifest["plugin_id"] == "video-insight"
     assert manifest["display_name"] == "视界解读"
-    assert manifest["version"] == "1.1.0"
+    assert manifest["version"] == "1.1.1"
     assert (
         manifest["repo"]
         == "https://github.com/BA7LCY/kira_plugin_video_Insight"
@@ -405,6 +405,26 @@ def test_media_size_limits_accept_512_without_changing_defaults():
     )
     assert low.max_size_mb == 0.5
     assert low.compress_max_mb == 0.2
+
+
+def test_parser_max_comments_defaults_to_five_and_clamps():
+    schema = _load_json("schema.json")
+    field = schema["section_parser"]["fields"]["max_comments"]
+    assert field["default"] == 5
+    assert field["minimum"] == 0
+    assert field["maximum"] == 10
+    assert "parse_link" in field["hint"]
+
+    assert Settings().parser_max_comments == 5
+    assert load_settings({}).parser_max_comments == 5
+    assert load_settings({"section_parser": {"max_comments": "5"}}).parser_max_comments == 5
+    assert load_settings({"section_parser": {"max_comments": 0}}).parser_max_comments == 0
+    assert load_settings({"section_parser": {"max_comments": 99}}).parser_max_comments == 10
+    assert load_settings({"section_parser": {"max_comments": -3}}).parser_max_comments == 0
+
+    from video_insight_plugin.core.parser_engine.config import CollectionConfig
+
+    assert CollectionConfig().max_comments == 5
 
 
 def test_settings_ttl_hours_defaults_and_clamps():
@@ -726,7 +746,7 @@ def test_readme_is_compact_and_covers_main_sections():
     readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
 
     assert (
-        "![version](https://img.shields.io/badge/version-1.1.0-4e9a06)"
+        "![version](https://img.shields.io/badge/version-1.1.1-4e9a06)"
         in readme
     )
 

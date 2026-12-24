@@ -316,7 +316,7 @@ def test_loads_through_real_plugin_manager(tmp_path, isolated_registry):
             assert saved["section_parser"]["no_proxy_platforms"] == []
             assert saved["section_parser"]["proxy"] == ""
             assert saved["section_parser"]["max_duration_sec"] == 2700
-            assert saved["section_parser"]["max_comments"] == 3
+            assert saved["section_parser"]["max_comments"] == 5
             assert saved["section_parser"]["fetch_comment_replies"] is False
             assert saved["section_parser"]["search_count"] == 18
             assert saved["section_parser"]["qq_video_send_timeout_sec"] == 180

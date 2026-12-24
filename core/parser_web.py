@@ -24,6 +24,7 @@ from typing import Any
 from uuid import uuid4
 
 from .errors import ParserWebError
+from .parser_serialize import serialize_post
 from .parser_engine.config import PluginConfig
 from .parser_engine.exception import (
     ContentUnavailableError,
@@ -456,44 +457,13 @@ class ParserWebController:
         return items
 
     def _search_item(self, post: Post, candidate_id: str) -> dict[str, Any]:
-        """整理搜索页需要的候选信息，不下载封面和头像。"""
-        author = None
-        if post.author is not None:
-            avatar = post.author.avatar
-            author = {
-                "name": post.author.name,
-                "description": post.author.description,
-                "avatar": self._media_hint(avatar) if avatar is not None else None,
-                "source_id": post.author.source_id,
-                "profile_url": post.author.profile_url,
-            }
-        return {
-            "platform": asdict(post.platform),
-            "source_id": post.source_id,
-            "url": post.url,
-            "title": post.title,
-            "summary": post.summary,
-            "author": author,
-            "timestamp": post.timestamp,
-            "updated_at": post.updated_at,
-            "tags": list(post.tags),
-            "cover": self._media_hint(post.cover.source)
-            if post.cover is not None
-            else None,
-            "duration": post.duration,
-            "view_count": post.view_count,
-            "comment_count": post.comment_count,
-            "like_count": post.like_count,
-            "favorite_count": post.favorite_count,
-            "share_count": post.share_count,
-            "approximate_counts": interaction_count_labels(post.approximate_counts),
-            "candidate_id": candidate_id,
-        }
-
-    @staticmethod
-    def _media_hint(source: MediaSource) -> dict[str, Any]:
-        """返回只用于前端判断存在性的媒体描述，不暴露下载签名。"""
-        return {"url": source.url or None, "filename": source.filename or None}
+        """按上游 serialize_post 的字段集序列化候选，并附加候选编号。"""
+        assets: dict[MediaSource, dict[str, Any]] = {}
+        item = serialize_post(post, assets)
+        # 搜索页只展示候选摘要，封面和头像通过带鉴权的缩略图接口加载。
+        for asset in assets.values():
+            asset["url"] = None
+        return {**item, "candidate_id": candidate_id}
 
     async def search_thumbnail(
         self, candidate_id: str, kind: str = "cover"

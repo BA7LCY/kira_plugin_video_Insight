@@ -1305,8 +1305,11 @@ def test_search_renderer_renders_numbered_grid_with_placeholders_and_previews(
 
         (document,) = documents
         assert document.count("3:21") == len(results)
-        assert document.count("1.2万") == len(results)
+        assert document.count("1.2w") == len(results)
         assert document.count("2.3k") == len(results)
+        assert "1.2w 次播放 · 2,300 个赞" in SearchCandidateRenderer.render_text(
+            {1: results[0]}
+        )
         # 每张卡有播放和点赞两个图标，另有封面占位一个 SVG。
         assert document.count("<svg ") == 2 * len(results) + 1
         cards = document.split("<article")[1:]

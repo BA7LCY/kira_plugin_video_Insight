@@ -159,7 +159,7 @@ class Settings:
     parser_platform_settings_error: str = ""
     parser_proxy: str = field(default="", repr=False)
     parser_max_duration_sec: float = 2700.0
-    parser_max_comments: int = 3
+    parser_max_comments: int = 5
     parser_fetch_comment_replies: bool = False
     parser_search_count: int = 18
     parser_dedupe_window_sec: int = 300
@@ -264,7 +264,7 @@ def load_settings(cfg: Any) -> Settings:
         parser_max_duration_sec=_clamped_float(
             parser.get("max_duration_sec"), 2700.0, 10, 7200
         ),
-        parser_max_comments=_clamped_int(parser.get("max_comments"), 3, 0, 10),
+        parser_max_comments=_clamped_int(parser.get("max_comments"), 5, 0, 10),
         parser_fetch_comment_replies=_bool(
             parser.get("fetch_comment_replies"), False
         ),

@@ -428,9 +428,15 @@ def test_host_search_and_server_thumbnail_preview(host, monkeypatch):
     assert items[0]["author"]["name"] == "测试作者"
     assert items[0]["author"]["avatar"] is None
     assert items[0]["cover"] == {
-        "url": "https://i0.hdslb.com/test.jpg",
+        "url": None,
+        "path": None,
         "filename": None,
+        "format": None,
+        "size_bytes": None,
+        "error": None,
     }
+    assert items[0]["contents"] == []
+    assert items[0]["text"] == ""
     assert "thumbnail" not in items[0]
     candidate_id = items[0]["candidate_id"]
     assert candidate_id

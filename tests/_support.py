@@ -242,7 +242,9 @@ class FakePluginContext:
         self._data_dir.mkdir(parents=True, exist_ok=True)
         self.adapter = adapter
         self.event_bus = _FakeEventBus(self)
-        self.adapter_mgr = SimpleNamespace(get_adapter=self._find_adapter)
+        self.adapter_mgr = SimpleNamespace(
+            get_adapter=self._find_adapter, get_adapters=self._list_adapters
+        )
         self.sent: list[tuple] = []
         self.log: list[tuple] = []
         self.publish_notice_calls: list[tuple] = []
@@ -260,6 +262,12 @@ class FakePluginContext:
         if adapter is None:
             return None
         return adapter if adapter.info.name == name else None
+
+    def _list_adapters(self):
+        adapter = self.adapter
+        if adapter is None:
+            return {}
+        return {adapter.info.name: adapter}
 
     def get_plugin_data_dir(self) -> Path:
         return self._data_dir

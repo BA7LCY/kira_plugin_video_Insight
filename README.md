@@ -4,7 +4,7 @@
 
 看懂视频 · 听懂音频 · 解析 38 个平台的链接
 
-![version](https://img.shields.io/badge/version-1.1.0-4e9a06)
+![version](https://img.shields.io/badge/version-1.1.1-4e9a06)
 [![KiraAI](https://img.shields.io/badge/KiraAI-%E2%89%A53.5.0-3d7fbf)](https://github.com/KiraAI-Dev/KiraAI)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776ab)](https://www.python.org/)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-9aa0a6)](LICENSE)
@@ -28,7 +28,7 @@
 | --- | --- |
 | `video_understand` | 后台理解视频或音频，完成后把结果送回当前会话；支持直链、B 站编号/链接、38 个平台页面链接、`local_path` 和同聊天追问，可指定时间段 |
 | `parse_link` | 解析链接（含直链音视频与 HLS/DASH），或按 `candidate_index` 取本聊天最近搜索编号；返回标题、摘要、作者、正文、评论和媒体直链等 JSON，可下载、异步发送到当前聊天或设 `understand=true` 提交视频理解 |
-| `search_media` | 按关键词搜索已启用的可搜索平台（当前 9 个），返回编号文字候选并发 Blitz 候选卡；用户选定后仍需调用 `parse_link` |
+| `search_media` | 按关键词搜索已启用的可搜索平台（19 个），返回编号文字候选并发 Blitz 候选卡；用户选定后仍需调用 `parse_link` |
 
 ## 30 秒上手
 
@@ -85,11 +85,11 @@
 | `section_cache` | `scope=mentioned`（`off`/`mentioned`/`batch`/`all`）、`max_file_mb=20`、`max_total_mb=2048`、`ttl_hours=24`、`session_ttl_hours=24`、`session_max_count=20` |
 | `section_security` | `allowed_video_dirs=[]`、`max_download_mb=500`、`max_local_mb=1024`、`download_timeout_sec=300`（单次请求，重试另计时）、`allow_private_hosts=false`、`fake_ip_compat=true`、`fake_ip_cidrs=["198.18.0.0/15"]`、`fake_ip_doh_urls` 默认阿里/DNSPod DoH |
 | `section_search` | `result_limit=9`（1–18）、`budget_sec=45`（5–50，不超宿主工具超时） |
-| `section_parser` | `disabled_platforms=["QQ空间","酷安","老福特","油管(Metube)"]`、`proxy=""`、`max_duration_sec=2700`、`max_comments=3`、`fetch_comment_replies=false`、`search_count=18`、`qq_video_send_timeout_sec=180`、`dedupe_window_sec=300`、`ttl_hours=72`、`ytdlp_fallback=false` |
+| `section_parser` | `disabled_platforms=["QQ空间","酷安","老福特","油管(Metube)"]`、`proxy=""`、`max_duration_sec=2700`、`max_comments=5`（抓取与展示）、`fetch_comment_replies=false`、`search_count=18`、`qq_video_send_timeout_sec=180`、`dedupe_window_sec=300`、`ttl_hours=72`、`ytdlp_fallback=false` |
 
-共 38 个平台，默认启用 34 个，关闭的平台（`disabled_platforms`）为 QQ空间、酷安、老福特和油管(Metube)；
+共 38 个平台，默认启用 34 个，关闭的平台为 QQ空间、酷安、老福特和油管(Metube)；
 平台总开关、不走代理的平台（`no_proxy_platforms`）、代理和高级选项都在配置页表单里，旧版的“平台覆盖设置”已经移除。
-「平台 Cookie（可选）」给需要平台填 Cookie；
+「平台 Cookie（可选）」给需要平台填 Cookie，QQ 空间可由 QQ 适配器自动读取，失败回退手动 Cookie；
 Cookie、代理和高级选项都可选，填错时 `parse_link` 会指明字段并暂停解析。
 下载文件存 `downloads`，解析临时缓存在 `parser/tmp`，按 `section_parser.ttl_hours` 清理（默认 72 小时，0 表示不自动清理）；
 自动缓存位于 `cache/auto_videos`，启动时清空，运行中按 TTL 和总量清理。
@@ -126,7 +126,7 @@ Cookie、代理和高级选项都可选，填错时 `parse_link` 会指明字段
   ** 不发送解析结果信息卡，不提供模型组切换；平台管理、Cookie、扫码登录与预览在「万能解析」页；
   一次只用 `section_vision` 的一个模型。
   音频沿用同一工具，OpenAI 兼容接口需支持音频输入。
-  搜索仅覆盖 9 个平台（AcFun、B站、抖音、快手、微博、Steam、GitHub、Gitee、GitLab），缺 Cookie、改版或登录态时返回可读提示或空结果；
+  搜索覆盖 19 个平台（默认启用 18 个，清单见 [PARSERS.md](PARSERS.md)），缺 Cookie、改版或登录态时返回可读提示或空结果；
   解析和封面仍校验内网与大小/时长，清晰度只用平台已有版本，不二压、不绕过限制。
 
 ### 大文件与反向代理

@@ -221,7 +221,7 @@ def test_wechat_picture_post_keeps_caption_and_gallery_order(tmp_path):
 <script>
 window.cgiDataNew = {
     nick_name: 'Publisher',
-    content_noencode: 'Gallery caption',
+    content_noencode: '\x3ca class=\x22wx_topic_link\x22 data-topic=\x221\x22\x3e#Topic\x3c/a\x3e<br>First line\nIt\'s sunny &amp; warm. };',
     create_timestamp: '1700000000',
     picture_page_info_list: [
         {cdn_url: 'https://mmbiz.qpic.cn/first?x=1&amp;y=2', width: 1320},
@@ -244,20 +244,59 @@ window.picture_page_info_list = window.cgiDataNew.picture_page_info_list;
         assert result.timestamp == 1700000000
         assert [
             item.text for item in result.contents if isinstance(item, TextContent)
-        ] == ["Gallery caption"]
+        ] == ["#Topic\nFirst line\nIt's sunny & warm. };"]
         assert [
             image.source.url
             for image in result.contents
+            if isinstance(image, ImageContent)
+        ] == []
+        assert [type(item) for item in result.contents] == [
+            TextContent,
+            GalleryContent,
+        ]
+        gallery = result.contents[1]
+        assert [
+            image.source.url
+            for image in gallery.items
             if isinstance(image, ImageContent)
         ] == [
             "https://mmbiz.qpic.cn/first?x=1&y=2",
             "https://mmbiz.qpic.cn/second",
         ]
-        assert [type(item) for item in result.contents] == [
-            ImageContent,
-            ImageContent,
-            TextContent,
-        ]
+
+    asyncio.run(scenario())
+
+
+def test_wechat_picture_post_without_caption_returns_gallery_only(tmp_path):
+    async def scenario():
+        parser = WeChatArticleParser(make_engine_config(tmp_path))
+        parser._fetch_article_html = AsyncMock(
+            return_value=r"""
+<meta property="og:title" content="Gallery">
+<body class="page_share_common page_share_img">
+<div id="js_content"></div>
+<script>
+window.cgiDataNew = {
+    content_noencode: '<p><br></p>',
+    picture_page_info_list: [
+        {cdn_url: 'https://mmbiz.qpic.cn/first?x=1&amp;y=2'},
+    ],
+};
+</script>
+</body>
+"""
+        )
+        try:
+            result = await parser.parse(*parser.search_url(WECHAT_ARTICLE_URL))
+        finally:
+            await parser.close_session()
+
+        (gallery,) = result.contents
+        assert isinstance(gallery, GalleryContent)
+        (image,) = gallery.items
+        assert isinstance(image, ImageContent)
+        assert image.source.url == "https://mmbiz.qpic.cn/first?x=1&y=2"
+        assert not any(isinstance(item, TextContent) for item in result.contents)
 
     asyncio.run(scenario())
 

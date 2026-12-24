@@ -98,6 +98,7 @@ from .core.parser_engine.config import (
 )
 from .core.parser_engine.exception import ParseException, UnsupportedLinkError
 from .core.platform_store import PlatformOverrideStore
+from .core.qzone_onebot import build_qzone_context
 from .core.qq_video_send import (
     QQ_VIDEO_FAILED,
     QQ_VIDEO_SENT,
@@ -743,7 +744,7 @@ class VideoInsightPlugin(BasePlugin):
                 send=SendConfig(),
                 max_duration=self.settings.parser_max_duration_sec,
                 max_size=self.settings.max_download_bytes,
-                context=None,
+                context=self._qzone_onebot_context(),
                 plugin_dir=plugin_root,
                 sample_file=plugin_root / "views" / "parser" / "samples.toml",
                 on_cookies_changed=(
@@ -1280,6 +1281,24 @@ class VideoInsightPlugin(BasePlugin):
         )
 
     # -- Kira object helpers ----------------------------------------------
+    def _qzone_onebot_context(self) -> Any:
+        """通过宿主公开适配器接口，为 QQ 空间解析提供 OneBot Cookie 来源。"""
+
+        def adapters() -> list[Any]:
+            try:
+                manager = getattr(self.ctx, "adapter_mgr", None)
+                getter = getattr(manager, "get_adapters", None)
+                if not callable(getter):
+                    return []
+                found = getter()
+                if isinstance(found, dict):
+                    return list(found.values())
+                return list(found or [])
+            except Exception:
+                return []
+
+        return build_qzone_context(adapters)
+
     def _get_adapter(self, adapter_name: str) -> Any:
         try:
             manager = getattr(self.ctx, "adapter_mgr", None)
@@ -3480,7 +3499,12 @@ class VideoInsightPlugin(BasePlugin):
         reuse_keys = self._parse_reuse_keys(text, result)
         if report is not None:
             self._remember_parse_videos(reuse_keys, report)
-        payload = serialize_parse_result(result, download_report=report, notes=notes)
+        payload = serialize_parse_result(
+            result,
+            download_report=report,
+            notes=notes,
+            max_comments=self.settings.parser_max_comments,
+        )
         if not understand:
             return (
                 format_parse_result(payload, max_chars=PARSE_RESULT_MAX_CHARS),

@@ -184,7 +184,7 @@ class ParseRules:
 class CollectionConfig:
     """解析和搜索时向平台请求的评论与候选数量。"""
 
-    max_comments: int = 3
+    max_comments: int = 5
     fetch_comment_replies: bool = False
     search_count: int = 18
 

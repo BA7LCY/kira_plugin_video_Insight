@@ -377,10 +377,13 @@ def test_serialize_parse_result_truncates_large_collections_and_text():
     assert len(data["contents"]) == 50
     assert data["contents_omitted_count"] == 5
     assert data["contents"][0]["text"] == "内容0"
-    assert len(data["comments"]) == 20
-    assert data["comments_omitted_count"] == 5
+    assert len(data["comments"]) == 5
+    assert data["comments_omitted_count"] == 20
     assert data["comments"][0]["author"] == "评" * 99 + "…"
     assert data["comments"][0]["text"] == "评" * 799 + "…"
+    larger = serialize_parse_result(result, max_comments=20)
+    assert len(larger["comments"]) == 20
+    assert larger["comments_omitted_count"] == 5
     # 顶层 text 由正文内容拼接；单独验证拼接后的 6000 字截断。
     assert data["text"].startswith("内容0\n内容1")
     long_text = serialize_parse_result(
@@ -390,6 +393,86 @@ def test_serialize_parse_result_truncates_large_collections_and_text():
         )
     )
     assert long_text["text"] == "文" * 5999 + "…"
+
+
+def test_serialize_parse_result_applies_max_comments_to_references():
+    replies = tuple(
+        Comment(f"楼中楼{index}", contents=(TextContent("回复"),)) for index in range(13)
+    )
+    reference_comments = [
+        Comment(
+            "引用0",
+            contents=(TextContent("引用评论0"),),
+            replies=replies,
+        )
+    ] + [Comment(f"引用{index}") for index in range(1, 12)]
+    repost_comments = [Comment(f"转发{index}") for index in range(12)]
+    quote = Post(
+        platform=Platform("weibo", "微博"),
+        source_id="quote",
+        contents=[TextContent("引用正文")],
+        comments=reference_comments,
+        comment_count=120,
+    )
+    repost = Post(
+        platform=Platform("weibo", "微博"),
+        source_id="repost",
+        contents=[TextContent("转发正文")],
+        comments=repost_comments,
+        comment_count=240,
+    )
+    root = Post(
+        platform=Platform("weibo", "微博"),
+        source_id="root",
+        contents=[
+            PostReferenceContent(quote, relation="quote"),
+            PostReferenceContent(repost, relation="repost"),
+        ],
+        comments=[
+            Comment(
+                "主0",
+                contents=(TextContent("主评论0"),),
+                replies=replies,
+            )
+        ]
+        + [Comment(f"主{index}") for index in range(1, 12)],
+        comment_count=88,
+        like_count=9,
+    )
+
+    for limit in (0, 3, 5, 10):
+        data = serialize_parse_result(root, max_comments=limit)
+
+        assert data["comment_count"] == 88
+        assert data["like_count"] == 9
+        if limit == 0:
+            assert "comments" not in data
+            assert "comments_omitted_count" not in data
+        else:
+            assert [item["author"] for item in data["comments"]] == [
+                f"主{index}" for index in range(limit)
+            ]
+            assert data["comments_omitted_count"] == 12 - limit
+            assert len(data["comments"][0]["replies"]) == 10
+            assert data["comments"][0]["replies_omitted_count"] == 3
+
+        assert data["contents"][0]["kind"] == "post_reference"
+        nested_quote = data["contents"][0]["post"]
+        nested_repost = data["contents"][1]["post"]
+        assert nested_quote["comment_count"] == 120
+        assert nested_repost["comment_count"] == 240
+        if limit == 0:
+            assert "comments" not in nested_quote
+            assert "comments" not in nested_repost
+        else:
+            assert [item["author"] for item in nested_quote["comments"]] == [
+                f"引用{index}" for index in range(limit)
+            ]
+            assert nested_quote["comments_omitted_count"] == 12 - limit
+            assert [item["author"] for item in nested_repost["comments"]] == [
+                f"转发{index}" for index in range(limit)
+            ]
+            assert nested_repost["comments_omitted_count"] == 12 - limit
 
 
 def test_serialize_parse_result_serializes_downloads_notes_and_omits_optional_fields():

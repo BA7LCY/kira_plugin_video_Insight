@@ -31,8 +31,10 @@ from video_insight_plugin.core.parser_engine.models import (
     Author,
     Comment,
     FileContent,
+    GalleryContent,
     ImageContent,
     LinkContent,
+    MarkdownContent,
     LivePhotoContent,
     LoginEvent,
     LoginStatus,
@@ -394,14 +396,19 @@ def test_search_paginates_and_assigns_candidate_ids(tmp_path):
         assert first["title"] == "带封面"
         assert first["summary"] == "候选简介"
         assert first["url"] == "https://www.bilibili.com/video/BV1"
-        assert first["cover"] == {
-            "url": "https://i0.hdslb.com/cover.jpg",
+        hidden_asset = {
+            "url": None,
+            "path": None,
             "filename": None,
+            "format": None,
+            "size_bytes": None,
+            "error": None,
         }
+        assert first["cover"] == hidden_asset
         assert first["author"] == {
             "name": "UP主",
             "description": "作者简介",
-            "avatar": {"url": "https://i0.hdslb.com/avatar.jpg", "filename": None},
+            "avatar": hidden_asset,
             "source_id": "uid-1",
             "profile_url": "https://space.example.com/uid-1",
         }
@@ -411,20 +418,60 @@ def test_search_paginates_and_assigns_candidate_ids(tmp_path):
         assert first["updated_at"] == 1_700_000_100
         assert first["view_count"] == 1234
         assert first["comment_count"] == 12
+        assert first["comments"] == []
         assert first["like_count"] == 34
-        assert first["favorite_count"] is None
-        assert first["share_count"] is None
+        assert "favorite_count" not in first
+        assert "share_count" not in first
+        assert first["contents"] == []
+        assert first["text"] == ""
         assert first["approximate_counts"] == {"like_count": "1.2万"}
+        assert set(first) == {
+            "platform",
+            "source_id",
+            "url",
+            "title",
+            "summary",
+            "author",
+            "timestamp",
+            "updated_at",
+            "tags",
+            "cover",
+            "contents",
+            "text",
+            "duration",
+            "view_count",
+            "comments",
+            "comment_count",
+            "like_count",
+            "approximate_counts",
+            "candidate_id",
+        }
         cached = controller._search_candidates[first["candidate_id"]]
         assert cached.post is server_cover
         assert cached.expires > monotonic()
         second = items[1]
         assert second["candidate_id"] != first["candidate_id"]
-        assert second["cover"] == {
-            "url": "https://example.com/cover.jpg",
-            "filename": None,
-        }
+        assert second["cover"] == hidden_asset
         assert second["author"] is None
+        assert second["contents"] == []
+        assert second["text"] == ""
+        assert set(second) == {
+            "platform",
+            "source_id",
+            "url",
+            "title",
+            "summary",
+            "author",
+            "timestamp",
+            "updated_at",
+            "tags",
+            "cover",
+            "contents",
+            "text",
+            "duration",
+            "view_count",
+            "candidate_id",
+        }
         assert controller._search_candidates[second["candidate_id"]].post is direct_cover
 
         invalid_payloads = [
@@ -452,6 +499,102 @@ def test_search_paginates_and_assigns_candidate_ids(tmp_path):
         assert excinfo.value.code == "requestFailed"
         assert excinfo.value.status_code == 502
         assert logger.exception.call_count == 1
+
+    asyncio.run(scenario())
+
+
+def test_search_returns_upstream_post_fields_without_media_urls(tmp_path):
+    async def scenario():
+        controller, service, _, _ = _controller(tmp_path)
+        quote = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BVquote",
+            url="https://www.bilibili.com/video/BVquote",
+            contents=[TextContent("引用正文")],
+            comments=[
+                Comment(
+                    author="引用评论者",
+                    avatar=_remote("https://i0.hdslb.com/q-avatar.jpg"),
+                    contents=(TextContent("引用评论"),),
+                )
+            ],
+        )
+        rich = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BVrich",
+            url="https://www.bilibili.com/video/BVrich",
+            title="富内容",
+            summary="简介",
+            author=Author(
+                name="作者",
+                avatar=_remote("https://i0.hdslb.com/avatar.jpg"),
+            ),
+            cover=ImageContent(source=_remote("https://i0.hdslb.com/cover.jpg")),
+            contents=[
+                MarkdownContent("正文"),
+                ImageContent(_remote("https://i0.hdslb.com/image.jpg"), alt="配图"),
+                GalleryContent((ImageContent(_remote("https://i0.hdslb.com/gallery.jpg")),)),
+                PostReferenceContent(quote, relation="quote"),
+            ],
+            comments=[
+                Comment(
+                    author="评论者",
+                    avatar=_remote("https://i0.hdslb.com/comment.jpg"),
+                    contents=(TextContent("一级评论"),),
+                    replies=(
+                        Comment(
+                            author="回复者",
+                            avatar=_remote("https://i0.hdslb.com/reply.jpg"),
+                            contents=(TextContent("楼中楼"),),
+                        ),
+                    ),
+                )
+            ],
+            comment_count=8,
+            like_count=5,
+            favorite_count=6,
+            share_count=7,
+        )
+        service.search_results = [rich]
+
+        item = (await controller.search({"platform": "bilibili", "keyword": "富"}))[0]
+
+        assert item["candidate_id"]
+        assert item["platform"] == {"name": "bilibili", "display_name": "B站"}
+        assert item["like_count"] == 5
+        assert item["favorite_count"] == 6
+        assert item["share_count"] == 7
+        assert item["comment_count"] == 8
+        assert item["text"] == "正文"
+        assert item["cover"]["url"] is None
+        assert item["author"]["avatar"]["url"] is None
+        assert item["contents"][0] == {"kind": "markdown", "text": "正文"}
+        assert item["contents"][1]["kind"] == "image"
+        assert item["contents"][1]["alt"] == "配图"
+        assert item["contents"][1]["media"]["url"] is None
+        assert item["contents"][2]["kind"] == "image"
+        assert item["contents"][2]["media"]["url"] is None
+        assert item["galleries"] == [
+            {
+                "start_index": 2,
+                "item_count": 1,
+                "background_audio": None,
+                "background_start": 0.0,
+            }
+        ]
+        reference = item["contents"][3]
+        assert reference["kind"] == "post_reference"
+        assert reference["relation"] == "quote"
+        nested = reference["post"]
+        assert nested["contents"] == [{"kind": "text", "text": "引用正文"}]
+        assert nested["comments"][0]["avatar"]["url"] is None
+        comment = item["comments"][0]
+        assert comment["author"] == "评论者"
+        assert comment["contents"] == [{"kind": "text", "text": "一级评论"}]
+        assert comment["avatar"]["url"] is None
+        reply = comment["replies"][0]
+        assert reply["author"] == "回复者"
+        assert reply["avatar"]["url"] is None
 
     asyncio.run(scenario())
 

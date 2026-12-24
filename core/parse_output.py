@@ -41,7 +41,6 @@ CONTENT_TEXT_LIMIT = 2000
 CONTENT_ALT_LIMIT = 500
 TRANSCRIPT_LIMIT = 3000
 COMMENT_TEXT_LIMIT = 800
-COMMENT_LIMIT = 20
 REPLY_LIMIT = 10
 REPLY_DEPTH = 2
 CONTENT_LIMIT = 50
@@ -274,7 +273,9 @@ def _serialize_subtitle_tracks(content: VideoContent) -> list[dict[str, Any]]:
     return tracks
 
 
-def _serialize_content(content: Content, depth: int = 0) -> dict[str, Any]:
+def _serialize_content(
+    content: Content, depth: int = 0, max_comments: int = 5
+) -> dict[str, Any]:
     """Serialize one content item without resolving any lazy media."""
     if isinstance(content, TextContent):
         data: dict[str, Any] = {"kind": "text"}
@@ -381,7 +382,10 @@ def _serialize_content(content: Content, depth: int = 0) -> dict[str, Any]:
 
     if isinstance(content, GalleryContent):
         data = {"kind": "gallery"}
-        items = [_serialize_content(item, depth) for item in content.items[:CONTENT_LIMIT]]
+        items = [
+            _serialize_content(item, depth, max_comments)
+            for item in content.items[:CONTENT_LIMIT]
+        ]
         if items:
             data["items"] = items
         if len(content.items) > CONTENT_LIMIT:
@@ -408,7 +412,7 @@ def _serialize_content(content: Content, depth: int = 0) -> dict[str, Any]:
     if isinstance(content, PostReferenceContent):
         data = {"kind": "post_reference", "relation": content.relation}
         if depth < 2:
-            data["post"] = _serialize_result(content.post, depth + 1)
+            data["post"] = _serialize_result(content.post, depth + 1, max_comments)
         else:
             _add(data, "title", _clip(content.post.title, TITLE_LIMIT))
         return data
@@ -420,19 +424,23 @@ def _serialize_content(content: Content, depth: int = 0) -> dict[str, Any]:
     return data
 
 
-def _comment_extras(comment: Comment, depth: int) -> tuple[list[dict[str, Any]], int]:
+def _comment_extras(
+    comment: Comment, depth: int, max_comments: int = 5
+) -> tuple[list[dict[str, Any]], int]:
     extras: list[dict[str, Any]] = []
     pictures = 0
     for part in comment.contents:
         if isinstance(part, (TextContent, MarkdownContent, StickerContent)):
             continue
-        extras.append(_serialize_content(part, depth))
+        extras.append(_serialize_content(part, depth, max_comments))
         if isinstance(part, ImageContent):
             pictures += 1
     return extras, pictures
 
 
-def _serialize_comment(comment: Comment, depth: int = 0) -> dict[str, Any]:
+def _serialize_comment(
+    comment: Comment, depth: int = 0, max_comments: int = 5
+) -> dict[str, Any]:
     data: dict[str, Any] = {"author": _clip(comment.author, 100)}
     text = comment.text
     if not text:
@@ -440,7 +448,7 @@ def _serialize_comment(comment: Comment, depth: int = 0) -> dict[str, Any]:
             part for part in (_content_text(part) for part in comment.contents) if part.strip()
         )
     _add(data, "text", _clip(text, COMMENT_TEXT_LIMIT))
-    extras, pictures = _comment_extras(comment, depth)
+    extras, pictures = _comment_extras(comment, depth, max_comments)
     if extras:
         data["contents"] = extras
     if pictures:
@@ -456,7 +464,10 @@ def _serialize_comment(comment: Comment, depth: int = 0) -> dict[str, Any]:
         data["author_liked"] = True
     _add(data, "reply_count", _integer(comment.reply_count))
     if comment.replies and depth < REPLY_DEPTH:
-        replies = [_serialize_comment(reply, depth + 1) for reply in comment.replies[:REPLY_LIMIT]]
+        replies = [
+            _serialize_comment(reply, depth + 1, max_comments)
+            for reply in comment.replies[:REPLY_LIMIT]
+        ]
         if replies:
             data["replies"] = replies
         if len(comment.replies) > REPLY_LIMIT:
@@ -544,7 +555,9 @@ def _post_text(contents: list[Content] | None) -> str:
     )
 
 
-def _serialize_result(result: Post, depth: int = 0) -> dict[str, Any]:
+def _serialize_result(
+    result: Post, depth: int = 0, max_comments: int = 5
+) -> dict[str, Any]:
     data: dict[str, Any] = {
         "platform": result.platform.name,
         "platform_name": result.platform.display_name,
@@ -581,7 +594,8 @@ def _serialize_result(result: Post, depth: int = 0) -> dict[str, Any]:
         text = _post_text(contents)
         _add(data, "text", _clip(text, TOP_TEXT_LIMIT))
         serialized = [
-            _serialize_content(item, depth) for item in contents[:CONTENT_LIMIT]
+            _serialize_content(item, depth, max_comments)
+            for item in contents[:CONTENT_LIMIT]
         ]
         if serialized:
             data["contents"] = serialized
@@ -592,14 +606,16 @@ def _serialize_result(result: Post, depth: int = 0) -> dict[str, Any]:
     _add(data, "view_count", _integer(result.view_count))
 
     comments = result.comments
-    if comments:
+    max_comments = max(0, int(max_comments))
+    if comments and max_comments:
         serialized_comments = [
-            _serialize_comment(comment) for comment in comments[:COMMENT_LIMIT]
+            _serialize_comment(comment, max_comments=max_comments)
+            for comment in comments[:max_comments]
         ]
         if serialized_comments:
             data["comments"] = serialized_comments
-        if len(comments) > COMMENT_LIMIT:
-            data["comments_omitted_count"] = len(comments) - COMMENT_LIMIT
+        if len(comments) > max_comments:
+            data["comments_omitted_count"] = len(comments) - max_comments
     _add(data, "comment_count", _integer(result.comment_count))
     _add(data, "like_count", _integer(result.like_count))
     _add(data, "favorite_count", _integer(result.favorite_count))
@@ -640,9 +656,10 @@ def serialize_parse_result(
     *,
     download_report: "ParseDownloadReport | None" = None,
     notes: Iterable[str] = (),
+    max_comments: int = 5,
 ) -> dict[str, Any]:
     """Build the JSON-ready payload for one parse_link call."""
-    data = _serialize_result(result)
+    data = _serialize_result(result, max_comments=max_comments)
     if download_report is not None:
         records = [
             _serialize_download_record(record) for record in download_report.records
