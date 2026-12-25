@@ -14,14 +14,20 @@ from bilibili_api import (
     request_settings,
     select_client,
 )
-from bilibili_api.comment import CommentResourceType, OrderType, get_comments_lazy
-from bilibili_api.exceptions import ApiException
+from bilibili_api.comment import (
+    CommentResourceType,
+    OrderType,
+    get_comments,
+    get_comments_lazy,
+)
+from bilibili_api.exceptions import ApiException, ResponseCodeException
 from bilibili_api.opus import Opus
 from bilibili_api.video import MP4StreamDownloadURL, Video, VideoCodecs, VideoQuality
 from msgspec import ValidationError, convert
 
 from ...compat import logger
 
+from ...cache import Page, PagePosition
 from ...config import PluginConfig
 from ...constants import COMMON_HEADER
 from ...downloaders import AiohttpDownloader
@@ -30,10 +36,12 @@ from ...exception import (
     DownloadException,
     DownloadLimitException,
     DurationLimitException,
+    LoginRequiredError,
 )
 from ...models import (
     Author,
     Comment,
+    CommentThread,
     Content,
     GalleryContent,
     ImageContent,
@@ -366,30 +374,19 @@ class BilibiliParser(BaseParser):
                 raise DownloadException("未找到视频下载地址")
             v_url = video_urls[0]
             if not audio_urls:
-                plan = self.downloader.build_download_plan(
-                    v_url,
-                    file_name=output_path.name,
-                    backup_urls=video_urls[1:],
-                    duration=page_info.duration,
-                    max_duration=self.cfg.max_duration,
-                    kind="video",
-                )
-                source.plan = plan
                 source.url = v_url
-                return await self.downloader.execute_plan(plan)
-            merge_plan = self.downloader.build_merge_plan(
-                v_url,
-                audio_urls[0],
-                output_path=output_path,
-                video_backups=video_urls[1:],
-                audio_backups=audio_urls[1:],
-                check_total_size=True,
-                duration=page_info.duration,
-                max_duration=self.cfg.max_duration,
-            )
-            source.plan = merge_plan
+                return await self.downloader.download(
+                    v_url, file_name=output_path.name, backup_urls=video_urls[1:]
+                )
             try:
-                return await self.downloader.execute_plan(merge_plan)
+                return await self.downloader.download_av_and_merge(
+                    v_url,
+                    audio_urls[0],
+                    output_path=output_path,
+                    video_backups=video_urls[1:],
+                    audio_backups=audio_urls[1:],
+                    check_total_size=True,
+                )
             except DownloadLimitException:
                 raise
             except DownloadException:
@@ -412,16 +409,11 @@ class BilibiliParser(BaseParser):
                 )
                 if not candidates:
                     raise DownloadException("B站移动端未返回 MP4 下载地址")
-                plan = self.downloader.build_download_plan(
+                path = await self.downloader.download(
                     candidates[0],
                     file_name=output_path.name,
                     backup_urls=candidates[1:],
-                    duration=page_info.duration,
-                    max_duration=self.cfg.max_duration,
-                    kind="video",
                 )
-                source.plan = plan
-                path = await self.downloader.execute_plan(plan)
                 source.url = candidates[0]
                 return path
 
@@ -433,9 +425,7 @@ class BilibiliParser(BaseParser):
                 dimensions = (width, height)
         video_content = VideoContent(
             source,
-            cover=self.downloader.download(
-                page_info.cover, default_suffix=".jpg", kind="cover"
-            )
+            cover=self.downloader.download(page_info.cover, default_suffix=".jpg")
             if page_info.cover
             else None,
             duration=page_info.duration,
@@ -445,11 +435,12 @@ class BilibiliParser(BaseParser):
             dimensions=dimensions,
         )
 
-        comments, comment_count = [], None
-        if self.cfg.collection.max_comments > 0:
-            comments, comment_count = await self._fetch_comments(
-                video.get_aid(), CommentResourceType.VIDEO, video.credential
-            )
+        comments, comment_count, comment_thread = await self._fetch_comments(
+            video.get_aid(),
+            CommentResourceType.VIDEO,
+            video.credential,
+            reported_total=video_info.stat.reply,
+        )
         return Post(
             platform=self.platform,
             source_id=video_info.bvid,
@@ -460,6 +451,7 @@ class BilibiliParser(BaseParser):
             contents=[video_content],
             view_count=parse_count(video_info.stat.view),
             comments=comments,
+            comment_thread=comment_thread,
             comment_count=comment_count
             if comment_count is not None
             else video_info.stat.reply,
@@ -489,28 +481,78 @@ class BilibiliParser(BaseParser):
         oid: int,
         resource_type: CommentResourceType,
         credential: Credential | None = None,
-    ) -> tuple[list[Comment], int | None]:
+        *,
+        reported_total: int | None = None,
+    ) -> tuple[list[Comment], int | None, CommentThread | None]:
         if self.cfg.collection.max_comments <= 0:
-            return [], None
+            return [], None, None
 
+        kind, source_id = str(resource_type.value), str(oid)
         try:
-            async with asyncio.timeout(self.cfg.network.common_timeout):
-                payload = await get_comments_lazy(
-                    oid,
-                    resource_type,
-                    order=OrderType.LIKE,
-                    credential=credential or await self.login.credential,
-                )
+            page = await self._read_comment_page(
+                oid, resource_type, credential=credential, reported_total=reported_total
+            )
         except Exception as exc:
             logger.warning(
                 "Bilibili comments request failed for resource %s (%s)",
                 oid,
                 type(exc).__name__,
             )
-            return [], None
+            return [], None, CommentThread(kind, source_id, state="retry_first")
+        return (
+            list(page.items),
+            page.total,
+            CommentThread.from_page(kind, source_id, page),
+        )
 
-        if not isinstance(payload, dict):
-            return [], None
+    async def get_comment_page(
+        self, thread: CommentThread, position: PagePosition | None
+    ) -> Page[Comment]:
+        """Read one Bilibili comment page by cursor or page number."""
+        try:
+            return await self._read_comment_page(
+                int(thread.source_id),
+                CommentResourceType(int(thread.kind)),
+                position=position,
+            )
+        except ResponseCodeException as exc:
+            if exc.code == -101:
+                raise LoginRequiredError("Bilibili requires login to continue") from exc
+            raise
+
+    async def _read_comment_page(
+        self,
+        oid: int,
+        resource_type: CommentResourceType,
+        *,
+        credential: Credential | None = None,
+        position: PagePosition | None = None,
+        reported_total: int | None = None,
+    ) -> Page[Comment]:
+        numbered_page = position if isinstance(position, int) else None
+        async with asyncio.timeout(self.cfg.network.common_timeout):
+            credential = credential or await self.login.credential
+            if numbered_page is not None:
+                payload = await get_comments(
+                    oid,
+                    resource_type,
+                    page_index=numbered_page,
+                    order=OrderType.LIKE,
+                    credential=credential,
+                )
+            else:
+                payload = await get_comments_lazy(
+                    oid,
+                    resource_type,
+                    order=OrderType.LIKE,
+                    credential=credential,
+                    **({"offset": position} if position else {}),
+                )
+        if not isinstance(payload, dict) or not any(
+            field in payload
+            for field in ("cursor", "page", "replies", "top", "top_replies")
+        ):
+            raise ParseException("Bilibili did not return comments")
         cursor = payload.get("cursor")
         total = (
             parse_comment_count(cursor.get("all_count"))
@@ -546,7 +588,51 @@ class BilibiliParser(BaseParser):
                 continue
             comments.append(comment)
             seen_ids.add(str(reply_id))
-        return comments, total
+        end_flag = cursor.get("is_end") if isinstance(cursor, dict) else None
+        ended = end_flag in (True, "1")
+        next_position: PagePosition | None = None
+        if numbered_page is not None:
+            page = payload.get("page")
+            if not isinstance(page, dict):
+                raise ParseException("Bilibili did not return comment page metadata")
+            actual_page = parse_comment_count(page.get("num"))
+            if actual_page != numbered_page and not (
+                actual_page == 0 and (replies is None or replies == [])
+            ):
+                raise ParseException("Bilibili returned a different comment page")
+            if isinstance(replies, list) and replies:
+                next_position = numbered_page + 1
+            ended = next_position is None
+        elif not ended:
+            for pagination in (
+                cursor.get("pagination_reply") if isinstance(cursor, dict) else None,
+                payload.get("pagination_reply"),
+            ):
+                if (
+                    isinstance(pagination, dict)
+                    and isinstance(offset := pagination.get("next_offset"), str)
+                    and offset.strip()
+                ):
+                    next_position = offset
+                    break
+        if position is None and next_position is None and end_flag in (False, "0"):
+            # Page boundaries may differ, so start the numbered endpoint at page one.
+            next_position = 1
+        displayed_count = len(comments) + sum(
+            len(comment.replies) for comment in comments
+        )
+        preview_only = (
+            position is None
+            and next_position is None
+            and bool(comments)
+            and (not ended or max(total or 0, reported_total or 0) > displayed_count)
+        )
+        return Page(
+            tuple(comments),
+            next_position=next_position,
+            total=total,
+            first_page_only=preview_only,
+        )
 
     def _read_comment(
         self,
@@ -655,6 +741,8 @@ class BilibiliParser(BaseParser):
             location=location.strip() if isinstance(location, str) else "",
             pinned=pinned,
             author_liked=isinstance(up_action, dict) and up_action.get("like") is True,
+            author_replied=isinstance(up_action, dict)
+            and up_action.get("reply") is True,
         )
 
     async def parse_dynamic(self, dynamic_id: int) -> Post:
@@ -755,9 +843,10 @@ class BilibiliParser(BaseParser):
         stats = dynamic_info.modules.module_stat or {}
         coin_count = self._dynamic_count(stats, "coin")
         comment_count = self._dynamic_count(stats, "comment")
+        comment_thread = None
         if not video_resolved:
-            comments, reported_count = await self._fetch_post_comments(
-                dynamic_info.basic
+            comments, reported_count, comment_thread = await self._fetch_post_comments(
+                dynamic_info.basic, reported_total=comment_count
             )
             if reported_count is not None:
                 comment_count = reported_count
@@ -770,6 +859,7 @@ class BilibiliParser(BaseParser):
             author=author,
             contents=contents,
             comments=comments,
+            comment_thread=comment_thread,
             comment_count=comment_count,
             like_count=self._dynamic_count(stats, "like"),
             favorite_count=self._dynamic_count(stats, "favorite"),
@@ -856,12 +946,15 @@ class BilibiliParser(BaseParser):
             contents.append(TextContent(trailing_text))
         item = opus_info.get("item")
         basic = item.get("basic") if isinstance(item, dict) else None
-        comments, comment_count = await self._fetch_post_comments(basic)
         stats = next(
             (stat for module in opus_data.item.modules if (stat := module.module_stat)),
             {},
         )
         coin_count = self._dynamic_count(stats, "coin")
+        reported_total = self._dynamic_count(stats, "comment")
+        comments, comment_count, comment_thread = await self._fetch_post_comments(
+            basic, reported_total=reported_total
+        )
         return Post(
             platform=self.platform,
             source_id=opus_data.item.id_str,
@@ -871,7 +964,10 @@ class BilibiliParser(BaseParser):
             timestamp=opus_data.timestamp,
             contents=contents,
             comments=comments,
-            comment_count=comment_count,
+            comment_thread=comment_thread,
+            comment_count=comment_count
+            if comment_count is not None
+            else reported_total,
             like_count=self._dynamic_count(stats, "like"),
             favorite_count=self._dynamic_count(stats, "favorite"),
             share_count=self._dynamic_count(stats, "forward"),
@@ -887,15 +983,16 @@ class BilibiliParser(BaseParser):
         return parse_count(counter.get("count")) if isinstance(counter, dict) else None
 
     async def _fetch_post_comments(
-        self, basic: object
-    ) -> tuple[list[Comment], int | None]:
-        if not isinstance(basic, dict):
-            return [], None
-        oid = parse_comment_count(basic.get("rid_str"))
-        kind = parse_comment_count(basic.get("comment_type"))
-        if oid and kind in (1, 11, 12, 17):
-            return await self._fetch_comments(oid, CommentResourceType(kind))
-        return [], None
+        self, basic: object, *, reported_total: int | None
+    ) -> tuple[list[Comment], int | None, CommentThread | None]:
+        if isinstance(basic, dict):
+            oid = parse_comment_count(basic.get("rid_str"))
+            kind = parse_comment_count(basic.get("comment_type"))
+            if oid and kind in (1, 11, 12, 17):
+                return await self._fetch_comments(
+                    oid, CommentResourceType(kind), reported_total=reported_total
+                )
+        return [], None, None
 
     async def parse_live(self, room_id: int):
         """解析直播信息

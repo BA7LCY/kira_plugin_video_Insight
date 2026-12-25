@@ -11,8 +11,12 @@ export function getResult(id) {
   return bridge.apiGet("result", { id });
 }
 
-export function searchMedia(platform, keyword) {
-  return bridge.apiPost("search", { platform, keyword });
+export function searchMedia(platform, keyword, page) {
+  return bridge.apiPost("search", { platform, keyword, page });
+}
+
+export function getComments(id, cursor) {
+  return bridge.apiGet("comments", { id, cursor });
 }
 
 export function getSearchThumbnail(candidateId, kind) {

@@ -17,6 +17,9 @@ from typing import Any
 CANDIDATE_CACHE_TTL_SECONDS = 30 * 60.0
 CANDIDATE_CACHE_MAX_SESSIONS = 64
 
+# 搜索卡消息编号只在内存里保留，最多同时保留 64 个会话，按最近访问淘汰。
+SEARCH_CARD_MESSAGE_MAX_SESSIONS = 64
+
 # 候选图去重判定结果。
 CARD_SEND = "send"
 CARD_ALREADY_SENT = "already_sent"
@@ -31,11 +34,16 @@ CANDIDATE_LOOKUP_NO_URL = "no_url"
 
 def _snapshot_candidates(
     candidates: Sequence[Mapping[str, Any]],
+    *,
+    search_key: str = "",
 ) -> tuple[tuple[dict[str, Any], ...], str]:
-    """复制候选快照并生成可比较的签名，列表顺序也参与比较。"""
+    """复制候选快照并生成可比较的签名，列表顺序和搜索页也参与比较。"""
     snapshot = tuple(dict(item) for item in candidates)
+    payload: Any = snapshot
+    if search_key:
+        payload = {"search_key": search_key, "candidates": snapshot}
     signature = json.dumps(
-        snapshot,
+        payload,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -103,16 +111,18 @@ class SearchCandidateCache:
         self,
         session_key: str,
         candidates: Sequence[Mapping[str, Any]],
+        *,
+        search_key: str = "",
     ) -> str:
         """判断这组候选图应当发送还是已经发送过。
 
-        同一会话、同一批候选且上次确认发送成功时返回 already_sent，并刷新保留时间；
-        其他情况返回 send，让调用方正常发送或重试。
+        同一会话、同一搜索页、同一批候选且上次确认发送成功时返回 already_sent，
+        并刷新保留时间；其他情况返回 send，让调用方正常发送或重试。
         """
         session = str(session_key or "").strip()
         if not session or not candidates or self.ttl_sec <= 0:
             return CARD_SEND
-        _snapshot, signature = _snapshot_candidates(candidates)
+        _snapshot, signature = _snapshot_candidates(candidates, search_key=search_key)
         now = self._clock()
         self._prune(now)
         entry = self._entries.get(session)
@@ -128,12 +138,13 @@ class SearchCandidateCache:
         candidates: Sequence[Mapping[str, Any]],
         *,
         card_sent: bool,
+        search_key: str = "",
     ) -> None:
         """保存一次非空搜索结果及其候选图发送结果。"""
         session = str(session_key or "").strip()
         if not session or not candidates or self.ttl_sec <= 0:
             return
-        snapshot, signature = _snapshot_candidates(candidates)
+        snapshot, signature = _snapshot_candidates(candidates, search_key=search_key)
         now = self._clock()
         self._prune(now)
         existing = self._entries.get(session)
@@ -196,3 +207,42 @@ class SearchCandidateCache:
 
     def __len__(self) -> int:
         return len(self._entries)
+
+
+class SearchCardMessageCache:
+    """按会话记录上一张已发送搜索卡的消息编号，用于新卡成功后撤回旧卡。
+
+    编号只保存在插件进程内存里，不写日志、不进入工具返回和聊天消息；
+    超出容量时淘汰最久未使用的会话，插件重启后清空。
+    """
+
+    def __init__(self, *, max_sessions: int = SEARCH_CARD_MESSAGE_MAX_SESSIONS) -> None:
+        self.max_sessions = max(1, int(max_sessions))
+        self._messages: OrderedDict[str, str] = OrderedDict()
+
+    def clear(self) -> None:
+        """清空所有会话记录的搜索卡消息编号。"""
+        self._messages.clear()
+
+    def previous_message(self, session_key: str) -> str:
+        """返回该会话上一张搜索卡的消息编号，没有记录时返回空字符串。"""
+        session = str(session_key or "").strip()
+        if not session:
+            return ""
+        message_id = self._messages.get(session, "")
+        if message_id:
+            self._messages.move_to_end(session)
+        return message_id
+
+    def remember_message(self, session_key: str, message_id: Any) -> None:
+        """记录新搜索卡的消息编号；没有编号时清除旧记录。"""
+        session = str(session_key or "").strip()
+        if not session:
+            return
+        value = str(message_id or "").strip()
+        self._messages.pop(session, None)
+        if not value:
+            return
+        self._messages[session] = value
+        while len(self._messages) > self.max_sessions:
+            self._messages.popitem(last=False)

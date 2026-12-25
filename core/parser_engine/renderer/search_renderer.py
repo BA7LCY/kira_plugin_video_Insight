@@ -32,12 +32,16 @@ class SearchCandidateRenderer:
         candidates: Mapping[int, Post],
         *,
         thumbnails: Mapping[MediaSource, Path],
+        keyword: str | None = None,
+        page: int | None = None,
     ) -> bytes:
         """Render numbered candidates from display fields and local thumbnails.
 
         Args:
             candidates: Candidate posts keyed by their displayed number.
             thumbnails: Local files by cover or author avatar source.
+            keyword: Search term to display in the card header.
+            page: Page number to display in the card header.
 
         Returns:
             A JPEG containing the numbered candidates.
@@ -48,19 +52,24 @@ class SearchCandidateRenderer:
         if not candidates:
             raise ValueError("Search results are empty")
 
-        return await asyncio.to_thread(self._render_image, candidates, thumbnails)
+        return await asyncio.to_thread(
+            self._render_image, candidates, thumbnails, keyword, page
+        )
 
     @staticmethod
-    def render_text(candidates: Mapping[int, Post]) -> str:
+    def render_text(candidates: Mapping[int, Post], *, page: int | None = None) -> str:
         """Format a numbered list when the candidate image cannot be sent.
 
         Args:
             candidates: Candidate posts keyed by their displayed number.
+            page: Page number to show above a paginated chat card.
 
         Returns:
             The numbered list as plain text.
         """
         lines = ["搜索结果"]
+        if page is not None:
+            lines = [f"搜索结果 · 第 {page} 页"]
         for number, candidate in candidates.items():
             counts = (
                 f"{format_compact_count(count) or f'{count:,}'} {unit}"
@@ -88,11 +97,28 @@ class SearchCandidateRenderer:
         self,
         candidates: Mapping[int, Post],
         thumbnails: Mapping[MediaSource, Path],
+        keyword: str | None = None,
+        page: int | None = None,
     ) -> bytes:
         template, css = load_theme(self.cfg.resource_dir, "search")
         if self._font is None:
             self._font = self.cfg.font_path.read_bytes()
         resources: dict[str, bytes] = {}
+        header = None
+        if keyword is not None:
+            platform = next(iter(candidates.values())).platform
+            logo = "platform-logo.png"
+            try:
+                path = self.cfg.logo_dir / f"{platform.name}.png"
+                resources[logo] = read_image(path, (96, 96)).data
+            except (OSError, ValueError):
+                logo = None
+            header = {
+                "keyword": keyword,
+                "platform": platform.display_name,
+                "logo": logo,
+                "page": page,
+            }
         cards = []
         previews: dict[int, str] = {}
         for number, candidate in candidates.items():
@@ -148,7 +174,13 @@ class SearchCandidateRenderer:
         text_only = not any(
             candidate.cover is not None for candidate in candidates.values()
         )
-        document = template.render(cards=cards, text_only=text_only, previews=previews)
+        context = {
+            "cards": cards,
+            "text_only": text_only,
+            "previews": previews,
+            "header": header,
+        }
+        document = template.render(context)
         options = {
             "fonts": [self._font],
             "default_font_family": "HYSongYunLangHeiW",
@@ -159,9 +191,7 @@ class SearchCandidateRenderer:
         layout = blitz_py.Template(document, width=1, height=1, **options)
         _, _, grid_width, grid_height = layout.get_box("search-grid")
         if previews and not text_only and self._fit_cover_previews(layout, previews):
-            document = template.render(
-                cards=cards, text_only=text_only, previews=previews
-            )
+            document = template.render(context)
         del layout
         width = math.ceil(grid_width)
         height = math.ceil(grid_height)

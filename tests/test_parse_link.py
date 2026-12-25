@@ -886,6 +886,9 @@ def test_parse_link_end_to_end_bilibili_with_real_parser_and_fake_video_api(
         class FakeVideo:
             credential = FakeCredential()
 
+            def get_aid(self) -> int:
+                return 42
+
             async def get_info(self):
                 return {
                     "bvid": "BV1xx411c7mD",

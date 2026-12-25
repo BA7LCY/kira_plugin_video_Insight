@@ -11,6 +11,7 @@ from aiohttp import ClientError, ClientTimeout
 
 from ...compat import logger
 
+from ...cache import Page, PagePosition
 from ...config import PluginConfig
 from ...constants import ANDROID_HEADER, COMMON_HEADER, IOS_HEADER
 from ...downloaders import AiohttpDownloader
@@ -19,6 +20,7 @@ from ...login.qr import QRLogin
 from ...models import (
     Author,
     Comment,
+    CommentThread,
     Content,
     GalleryContent,
     ImageContent,
@@ -509,9 +511,11 @@ class DouyinParser(BaseParser):
         )
 
         is_note = "/note/" in urlparse(url).path
-        comments, comment_count = await self._fetch_comments(work_id, is_note=is_note)
         work_detail = detail or gallery_detail
         kind = "note" if is_note else "video"
+        comments, comment_count, comment_thread = await self._fetch_comments(
+            work_id, is_note=is_note
+        )
         return Post(
             platform=self.platform,
             source_id=work_id,
@@ -522,6 +526,7 @@ class DouyinParser(BaseParser):
             timestamp=video_data.create_time,
             tags=work_tags(video_data.text_extra),
             comments=comments,
+            comment_thread=comment_thread,
             comment_count=comment_count,
             **work_counts(
                 work_detail.statistics if work_detail else None, video_data.statistics
@@ -709,7 +714,9 @@ class DouyinParser(BaseParser):
             profile_url=profile_url,
         )
 
-        comments, comment_count = await self._fetch_comments(video_id, is_note=True)
+        comments, comment_count, comment_thread = await self._fetch_comments(
+            video_id, is_note=True
+        )
         return Post(
             platform=self.platform,
             source_id=video_id,
@@ -720,6 +727,7 @@ class DouyinParser(BaseParser):
             timestamp=slides_data.create_time,
             tags=work_tags(slides_data.text_extra),
             comments=comments,
+            comment_thread=comment_thread,
             comment_count=comment_count,
             **work_counts(
                 detail.statistics if detail else None, slides_data.statistics
@@ -728,19 +736,46 @@ class DouyinParser(BaseParser):
 
     async def _fetch_comments(
         self, work_id: str | None, *, is_note: bool
-    ) -> tuple[list[Comment], int | None]:
+    ) -> tuple[list[Comment], int | None, CommentThread | None]:
         limit = self.cfg.collection.max_comments
         if limit <= 0 or not work_id or not work_id.isdecimal():
-            return [], None
+            return [], None, None
         kind = "note" if is_note else "video"
+        try:
+            page = await self._read_comment_page(kind, work_id, limit)
+        except ParseException:
+            logger.debug("Douyin did not return comment data for work %s", work_id)
+            return [], None, CommentThread(kind, work_id, state="retry_first")
+        return (
+            list(page.items),
+            page.total,
+            CommentThread.from_page(kind, work_id, page),
+        )
+
+    async def get_comment_page(
+        self, thread: CommentThread, position: PagePosition | None
+    ) -> Page[Comment]:
+        """Read one Douyin comment page using the platform cursor."""
+        if position is not None and type(position) is not int:
+            raise ParseException("Invalid Douyin comment cursor")
+        count = self.cfg.collection.max_comments if position is None else 20
+        return await self._read_comment_page(
+            thread.kind, thread.source_id, count, cursor=position or 0
+        )
+
+    async def _read_comment_page(
+        self, kind: str, work_id: str, count: int, *, cursor: int = 0
+    ) -> Page[Comment]:
         referer = f"https://www.douyin.com/{kind}/{work_id}"
         payload = await self.search_client.fetch_comments(
-            work_id, referer=referer, count=limit
+            work_id, referer=referer, count=count, cursor=cursor
         )
         rows = payload.get("comments")
+        total = parse_comment_count(payload.get("total"))
+        if rows is None and total == 0:
+            rows = []
         if payload.get("status_code", 0) != 0 or not isinstance(rows, list):
-            logger.debug("Douyin did not return comment data for work %s", work_id)
-            return [], None
+            raise ParseException("Douyin did not return comments")
         media_domains = (
             "douyinpic.com",
             "byteimg.com",
@@ -749,14 +784,16 @@ class DouyinParser(BaseParser):
             "douyin.com",
         )
         media_headers = self._build_media_headers(referer)
-        comments = []
         sticker_sources: dict[str, MediaSource] = {}
-        for row in rows:
+
+        async def parse_comment(
+            row: object, *, include_replies: bool = False
+        ) -> Comment | None:
             match row:
                 case {"text": str(text), "user": dict(user)}:
                     pass
                 case _:
-                    continue
+                    return None
             pictures = []
             if isinstance(images := row.get("image_list"), list):
                 for image in images:
@@ -787,7 +824,7 @@ class DouyinParser(BaseParser):
                 text = text.replace(self.IMAGE_STICKER_TOKEN, "")
             text = text.strip()
             if not text and not pictures:
-                continue
+                return None
             body = ()
             tokens = set(self.COMMENT_STICKER_PATTERN.findall(text)) - {
                 self.IMAGE_STICKER_TOKEN
@@ -850,26 +887,62 @@ class DouyinParser(BaseParser):
                         ),
                         None,
                     )
-            comments.append(
-                Comment(
-                    source_id=parse_comment_id(row.get("cid")),
-                    author=str(user.get("nickname") or ""),
-                    contents=(
-                        *(body or ((TextContent(text),) if text else ())),
-                        *(ImageContent(source) for source in pictures),
-                    ),
-                    avatar=self.downloader.download(
-                        avatar, default_suffix=".jpg", headers=media_headers
-                    )
-                    if avatar
-                    else None,
-                    timestamp=parse_comment_count(row.get("create_time")),
-                    like_count=parse_comment_count(row.get("digg_count")),
-                    reply_count=parse_comment_count(row.get("reply_comment_total")),
-                    location=str(row.get("ip_label") or ""),
-                )
+            labels = row.get("label_list")
+            author_replied = isinstance(labels, list) and any(
+                isinstance(label, dict) and label.get("type") == 21 for label in labels
             )
-        return comments, parse_comment_count(payload.get("total"))
+            replies = []
+            if include_replies and isinstance(
+                reply_rows := row.get("reply_comment"), list
+            ):
+                for reply_row in reply_rows:
+                    if (
+                        isinstance(reply_row, dict)
+                        and reply_row.get("label_type") == 1
+                        and reply_row.get("label_text") == "作者"
+                    ):
+                        author_replied = True
+                    if (reply := await parse_comment(reply_row)) is not None:
+                        replies.append(reply)
+            return Comment(
+                source_id=parse_comment_id(row.get("cid")),
+                reply_id=parse_comment_id(row.get("reply_to_reply_id"))
+                or parse_comment_id(row.get("reply_id")),
+                author=str(user.get("nickname") or ""),
+                contents=(
+                    *(body or ((TextContent(text),) if text else ())),
+                    *(ImageContent(source) for source in pictures),
+                ),
+                avatar=self.downloader.download(
+                    avatar, default_suffix=".jpg", headers=media_headers
+                )
+                if avatar
+                else None,
+                timestamp=parse_comment_count(row.get("create_time")),
+                like_count=parse_comment_count(row.get("digg_count")),
+                reply_count=parse_comment_count(row.get("reply_comment_total")),
+                location=str(row.get("ip_label") or ""),
+                author_liked=row.get("is_author_digged") is True,
+                author_replied=author_replied,
+                replies=tuple(replies),
+            )
+
+        comments = []
+        for row in rows:
+            if (comment := await parse_comment(row, include_replies=True)) is not None:
+                comments.append(comment)
+        has_more = payload.get("has_more")
+        next_position = (
+            parse_comment_count(payload.get("cursor")) if has_more in (1, "1") else None
+        )
+        if has_more in (1, "1") and next_position is None:
+            raise ParseException("Douyin did not return a comment cursor")
+        return Page(
+            tuple(comments),
+            next_position=next_position,
+            total=total,
+            first_page_only=bool(rows) and has_more is None,
+        )
 
     async def _get_comment_sticker_urls(self) -> dict[str, str]:
         async with self._comment_stickers_lock:

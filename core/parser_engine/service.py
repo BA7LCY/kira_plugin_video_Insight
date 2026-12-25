@@ -14,13 +14,24 @@ import re
 from collections.abc import AsyncGenerator, Awaitable, Iterable
 from contextlib import AsyncExitStack, aclosing
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import cast
 
+from .cache import (
+    CommentPageKey,
+    Page,
+    PagePosition,
+    ParserCache,
+    PostKey,
+    SearchPageKey,
+)
 from .compat import logger
 from .config import PluginConfig
 from .exception import ParseException, SizeLimitException, UnsupportedLinkError
 from .models import (
     Author,
+    Comment,
+    CommentThread,
     LoginEvent,
     LoginStatus,
     MediaSource,
@@ -48,6 +59,7 @@ class ParserService:
 
     def __init__(self, config: PluginConfig) -> None:
         self._config = config
+        self._cache = ParserCache()
         self._parsers: dict[str, BaseParser] = {}
         self._classes: dict[str, type[BaseParser]] = {}
         self._routes: list[tuple[str, re.Pattern[str], str]] = []
@@ -91,6 +103,7 @@ class ParserService:
             self._resources.push_async_callback(parser.close_session)
 
         self._refresh_parser_routes()
+        self._cache = ParserCache()
         self._initialized = True
 
         failed = sorted(self._init_errors)
@@ -163,6 +176,7 @@ class ParserService:
             except Exception:
                 item.enable = previous
                 raise
+        self._cache.invalidate_platform(name)
         # Retain the instance so work already using its session can finish.
         self._refresh_parser_routes()
 
@@ -174,6 +188,7 @@ class ParserService:
         tasks = [*self._media_tasks, *self._login_tasks]
         for task in tasks:
             task.cancel()
+        await self._cache.aclose()
         pending = cast("tuple[Awaitable[object], ...]", tasks)
         await asyncio.gather(*pending, return_exceptions=True)
         if self._active_logins:
@@ -194,12 +209,57 @@ class ParserService:
         if resources is not None:
             await resources.aclose()
 
+    def set_platform_cookies(
+        self, platform_name: str, cookies: str, *, expected: str | None = None
+    ) -> bool:
+        """Save credentials and invalidate results from the previous credentials.
+
+        Args:
+            platform_name: Platform whose credentials are being replaced.
+            cookies: Complete cookie text to save.
+            expected: Previous cookie text required for a conditional update.
+
+        Returns:
+            Whether the replacement was saved.
+        """
+        saved = self._config.set_cookies(platform_name, cookies, expected=expected)
+        if saved:
+            self._cache.invalidate_platform(platform_name)
+        return saved
+
+    def _cache_scope(self, platform_name: str) -> str:
+        """按当前 Cookie 区分缓存，凭据更换后不再复用旧结果。"""
+        item = getattr(self._config.parser, platform_name, None)
+        cookies = getattr(item, "cookies", None) or ""
+        return hashlib.sha256(cookies.encode("utf-8", "surrogatepass")).hexdigest()
+
     def _match_text(self, text: str) -> tuple[str, re.Match[str], str] | None:
         """按关键词长度从长到短匹配，返回关键词、匹配对象和平台名。"""
         for keyword, pattern, platform_name in self._routes:
             if keyword in text and (match := pattern.search(text)):
                 return keyword, match, platform_name
         return None
+
+    async def _parse_match(
+        self, parser: BaseParser, keyword: str, match: re.Match[str]
+    ) -> Post:
+        """把同一来源的解析结果按当前配置和凭据缓存起来。"""
+        platform = parser.platform.name
+        collection = self._config.collection
+        # 同一链接的查询参数也可能改变结果，按完整匹配文本区分来源。
+        source_id = hashlib.sha256(
+            match.string.encode("utf-8", "surrogatepass")
+        ).hexdigest()
+        key = PostKey(
+            platform=platform,
+            access_scope=self._cache_scope(platform),
+            content_type=keyword,
+            source_id=source_id,
+            variant=f"{collection.max_comments}:{collection.fetch_comment_replies}",
+        )
+        return await self._cache.get_post(
+            key, load=partial(parser.parse, keyword, match)
+        )
 
     def platforms(self) -> list[str]:
         """返回当前可用（已启用且已注册）的平台代码。"""
@@ -339,8 +399,20 @@ class ParserService:
             raise UnsupportedLinkError(
                 f"Search is unavailable for platform: {selected}"
             )
-        results = await parser.search(keyword, page=page, count=count)
-        return list(results)[:count]
+        key = SearchPageKey(
+            platform=platform_name,
+            access_scope=self._cache_scope(platform_name),
+            keyword=keyword,
+            position=page,
+            page_size=count,
+        )
+
+        async def load() -> Page[Post]:
+            return Page(tuple(await parser.search(keyword, page=page, count=count)))
+
+        # 列表式搜索在平台出错后也可能返回空列表，不能把空结果当缓存命中。
+        result = await self._cache.get_search_page(key, load=load, cache_empty=False)
+        return list(result.items)
 
     def search_thumbnail(self, result: Post) -> MediaSource | None:
         """返回搜索候选封面使用的媒体源，没有封面时返回 None。"""
@@ -419,7 +491,7 @@ class ParserService:
                 keyword, match = cls.search_url(text)
             except ParseException as exc:
                 raise UnsupportedLinkError(str(exc)) from exc
-            return await parser.parse(keyword, match)
+            return await self._parse_match(parser, keyword, match)
 
         matched = self._match_text(text)
         if matched is None:
@@ -429,7 +501,7 @@ class ParserService:
         if parser is None:
             reason = self._init_errors.get(name, "解析器初始化失败")
             raise ParseException(f"平台 {name} 暂时不可用：{reason}")
-        return await parser.parse(keyword, match)
+        return await self._parse_match(parser, keyword, match)
 
     async def parse_search_result(self, candidate: Post) -> Post:
         """解析选中的搜索候选，并用搜索结果的元数据补全缺失字段。"""
@@ -491,6 +563,42 @@ class ParserService:
             extra=candidate.extra | post.extra,
         )
 
+    async def get_comment_page(
+        self, platform_name: str, thread: CommentThread, position: PagePosition | None
+    ) -> Page[Comment]:
+        """Load one page for a comment thread from a parsed post.
+
+        Args:
+            platform_name: Enabled parser that advertised the thread.
+            thread: Platform comment resource.
+            position: Continuation position, or None for the first page.
+
+        Returns:
+            The complete available page in platform order.
+
+        Raises:
+            UnsupportedLinkError: The parser or comment collection is disabled.
+        """
+        parser = self.get_parser(platform_name)
+        if parser is None or self._config.collection.max_comments <= 0:
+            raise UnsupportedLinkError("Comment collection is unavailable")
+        key = CommentPageKey(
+            platform=platform_name,
+            access_scope=self._cache_scope(platform_name),
+            resource_id=thread.source_id,
+            resource_type=thread.kind,
+            position=position,
+            page_size=self._config.collection.max_comments,
+        )
+
+        async def load() -> Page[Comment]:
+            page = await parser.get_comment_page(thread, position)
+            if position is not None and page.next_position == position:
+                raise ParseException("Comment pagination did not advance")
+            return page
+
+        return await self._cache.get_comment_page(key, load=load)
+
     def find_login_platforms(self, query: str = "") -> list[Platform]:
         """查找已启用并支持登录的平台，精确匹配优先。"""
         query = query.strip().casefold()
@@ -536,7 +644,7 @@ class ParserService:
                         return
                     if isinstance(update, LoginCredential):
                         try:
-                            saved = self._config.set_cookies(
+                            saved = self.set_platform_cookies(
                                 platform_name, update.cookies, expected=previous_cookies
                             )
                         except OSError as exc:
@@ -602,6 +710,8 @@ class ParserService:
         if valid is None:
             return "unavailable"
         status = "valid" if valid else "invalid"
+        if not valid:
+            self._cache.invalidate_platform(platform_name)
         self._cookie_checks[platform_name] = (
             hashlib.sha256(cookies.encode()).digest(),
             status,

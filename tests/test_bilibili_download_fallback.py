@@ -18,6 +18,7 @@ from video_insight_plugin.core.parser_engine.exception import DownloadException
 from video_insight_plugin.core.parser_engine.models import (
     DownloadPlan,
     DownloadTrack,
+    MediaSource,
     VideoContent,
 )
 from video_insight_plugin.core.parser_engine.parsers.bilibili.parser import BilibiliParser
@@ -71,6 +72,9 @@ class _FakeVideo:
             raise AssertionError("回退测试不应直接请求 DASH 接口")
         return self.html5_payload
 
+    def get_aid(self) -> int:
+        return 42
+
 
 class _FakeDownloader:
     """模拟下载器：DASH 合并失败，HTML5 下载写出测试文件。"""
@@ -117,6 +121,62 @@ class _FakeDownloader:
         )
         self.last_plan = plan
         return plan
+
+    def download(
+        self,
+        url,
+        *,
+        file_name=None,
+        default_suffix="",
+        headers=None,
+        backup_urls=(),
+        retries=None,
+        kind=None,
+    ):
+        plan = self.build_download_plan(
+            url,
+            file_name=file_name,
+            default_suffix=default_suffix,
+            headers=headers,
+            backup_urls=backup_urls,
+            retries=retries,
+            kind=kind,
+        )
+
+        async def load():
+            return await self.execute_plan(plan)
+
+        return MediaSource.from_url(url, load, plan=plan)
+
+    def download_av_and_merge(
+        self,
+        v_url,
+        a_url,
+        *,
+        output_path,
+        headers=None,
+        video_backups=(),
+        audio_backups=(),
+        check_total_size=False,
+        duration=None,
+        max_duration=None,
+    ):
+        plan = self.build_merge_plan(
+            v_url,
+            a_url,
+            output_path=output_path,
+            headers=headers,
+            video_backups=video_backups,
+            audio_backups=audio_backups,
+            check_total_size=check_total_size,
+            duration=duration,
+            max_duration=max_duration,
+        )
+
+        async def load():
+            return await self.execute_plan(plan)
+
+        return MediaSource(load, plan=plan)
 
     async def execute_plan(self, plan):
         self.last_plan = plan
@@ -208,6 +268,9 @@ def test_bilibili_dash_failure_falls_back_to_html5(tmp_path):
             assert merge["video_backups"] == (DASH_VIDEO_BACKUP,)
             assert merge["audio_backups"] == (DASH_AUDIO_BACKUP,)
             assert merge["check_total_size"] is True
+            assert merge["headers"] is None
+            assert merge["duration"] is None
+            assert merge["max_duration"] is None
             assert downloader.download_calls == [
                 {
                     "url": HTML5_URL,
@@ -219,14 +282,15 @@ def test_bilibili_dash_failure_falls_back_to_html5(tmp_path):
                 {
                     "url": HTML5_URL,
                     "file_name": "BV1xx411c7mD-1.mp4",
+                    "default_suffix": "",
+                    "headers": None,
                     "backup_urls": (),
-                    "duration": 61,
-                    "max_duration": 2700.0,
-                    "kind": "video",
+                    "retries": None,
+                    "kind": None,
                 }
             ]
-            assert content.source.plan is downloader.last_plan
-            assert content.source.plan.merge == "none"
+            assert downloader.last_plan is not None
+            assert downloader.last_plan.merge == "none"
         finally:
             await parser.close_session()
 
@@ -324,8 +388,8 @@ def test_bilibili_parser_builds_real_dash_and_html5_download_plans(tmp_path):
                 DASH_VIDEO, ".mp4"
             )
             assert video_track.default_suffix == ".mp4"
-            assert video_track.duration == 61
-            assert video_track.max_duration == 2700.0
+            assert video_track.duration is None
+            assert video_track.max_duration is None
             assert video_track.max_size == config.max_size
             assert audio_track.kind == "audio"
             assert audio_track.url == DASH_AUDIO
@@ -334,8 +398,8 @@ def test_bilibili_parser_builds_real_dash_and_html5_download_plans(tmp_path):
                 DASH_AUDIO, ".mp3"
             )
             assert audio_track.default_suffix == ".mp3"
-            assert audio_track.duration == 61
-            assert audio_track.max_duration == 2700.0
+            assert audio_track.duration is None
+            assert audio_track.max_duration is None
             assert audio_track.max_size == config.max_size
 
             assert html5.backend == "http"
@@ -348,9 +412,8 @@ def test_bilibili_parser_builds_real_dash_and_html5_download_plans(tmp_path):
             assert track.url == HTML5_URL
             assert track.backup_urls == ()
             assert track.file_name == "BV1xx411c7mD-1.mp4"
-            assert track.duration == 61
-            assert track.max_duration == 2700.0
-            assert content.source.plan is html5
+            assert track.duration is None
+            assert track.max_duration is None
             assert content.source.url == HTML5_URL
         finally:
             await parser.close_session()

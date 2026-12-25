@@ -4,7 +4,7 @@
 
 看懂视频 · 听懂音频 · 解析 38 个平台的链接
 
-![version](https://img.shields.io/badge/version-1.1.1-4e9a06)
+![version](https://img.shields.io/badge/version-1.2.0-4e9a06)
 [![KiraAI](https://img.shields.io/badge/KiraAI-%E2%89%A53.5.0-3d7fbf)](https://github.com/KiraAI-Dev/KiraAI)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776ab)](https://www.python.org/)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-9aa0a6)](LICENSE)
@@ -21,26 +21,26 @@
 > [!WARNING]
 > 本插件和文档由 AI 生成，内容仅供参考，请仔细甄别。
 
-**Video Insight** 是给 KiraAI 用的音视频理解、链接解析与搜索插件。
-它只注册三个由 AI **主动调用**的工具，不监听消息来解析或搜索链接，也不自动理解音视频。
+**Video Insight** 是 KiraAI 的音视频理解、链接解析与搜索插件。
+它只注册三个由 AI **主动调用**的工具，不监听消息解析或搜索链接，也不自动理解音视频。
 
 | 工具 | 作用 |
 | --- | --- |
-| `video_understand` | 后台理解视频或音频，完成后把结果送回当前会话；支持直链、B 站编号/链接、38 个平台页面链接、`local_path` 和同聊天追问，可指定时间段 |
-| `parse_link` | 解析链接（含直链音视频与 HLS/DASH），或按 `candidate_index` 取本聊天最近搜索编号；返回标题、摘要、作者、正文、评论和媒体直链等 JSON，可下载、异步发送到当前聊天或设 `understand=true` 提交视频理解 |
-| `search_media` | 按关键词搜索已启用的可搜索平台（19 个），返回编号文字候选并发 Blitz 候选卡；用户选定后仍需调用 `parse_link` |
+| `video_understand` | 后台理解视频或音频，完成后通知当前会话；支持直链、B 站编号/链接、38 个平台页面链接、`local_path` 和同聊天追问，可指定时间段 |
+| `parse_link` | 解析链接（含直链音视频与 HLS/DASH），或按 `candidate_index` 取本聊天最近搜索编号；返回标题、摘要、作者、正文、评论和媒体直链等 JSON，可下载、异步发送或设 `understand=true` 提交视频理解 |
+| `search_media` | 按关键词搜索已启用的可搜索平台（19 个），返回编号候选并发 Blitz 候选卡；可按要求翻页，选定后调用 `parse_link` |
 
 ## 30 秒上手
 
 1. **安装插件**：在 KiraAI 插件页上传 zip，或把 `video-insight` 放到 `KiraAI/data/plugins/` 启用；缺依赖时执行 `uv pip install -r requirements.txt`。
 2. **准备环境**：需要 KiraAI 3.5.0+、Python 3.12+、`ffmpeg` 和 `ffprobe`（PATH 中或 `section_media.ffmpeg_path` 指定）；支持 Windows/macOS/Linux（x86_64/ARM64）。
-3. **配置模型**：在 `section_vision` 填 `api_key`、`model`；官方 Gemini 的 `base_url` 可留空，OpenAI 兼容接口要填地址；`protocol` 默认 `auto`（官方 Gemini 走兼容接口时地址末尾加 `/openai`）；
+3. **配置模型**：在 `section_vision` 填 `api_key`、`model`；官方 Gemini 的 `base_url` 可留空，兼容接口要填地址；`protocol` 默认 `auto`（官方 Gemini 走兼容接口时地址末尾加 `/openai`）；
    解析或搜索无需模型配置。
-4. **启动确认**：启动日志能看到启用的平台数即可；需登录的平台在「平台 Cookie（可选）」补 Cookie，之后让 AI 解析、搜索或理解。
+4. **启动确认**：启动日志能看到启用的平台数；需登录的平台在「平台 Cookie（可选）」补 Cookie，之后让 AI 解析、搜索或理解。
 
 ## 怎么用
 
-没有命令或固定口令，AI 按你的要求调用工具：
+没有命令或固定口令，AI 按需调用工具：
 
 | 你的需求 | AI 的调用 | 结果 |
 | --- | --- | --- |
@@ -55,7 +55,7 @@
 - `video_understand` 每次只给 `url`、`local_path`、`session_id` 之一；`local_path` 须为插件数据目录或 `section_security.allowed_video_dirs` 内的绝对路径。
   `url` 支持直链、B 站 BV/av/b23 和 `parse_link` 支持平台的音视频页（视频优先，无视频用音频）；
   不支持 HLS/DASH、独立语音转写或字幕导出。
-- `parse_link` 还支持 `platform`、`download=true`（媒体存到 `downloads` 并返回路径）与 `question`（理解问题）；
+- `parse_link` 支持 `platform`、`download=true`（存到 `downloads` 并返回路径）与 `question`（理解问题）；
   未匹配启用平台的链接会探测直链和 HLS/DASH（需 FFmpeg 合并，单个视频，拒绝播放列表/直播）。
   `section_parser.ytdlp_fallback=true`（默认关）时，再尝试通用 yt-dlp 解析单个网页视频（显式 `platform` 不兜底）。
   `send_media` 可选 `video`/`image`/`audio`/`file`，每类只发首条主要媒体，不含封面，忽略 `download`。
@@ -63,19 +63,19 @@
   宿主归档不开放给模型，复用或缓存不触发分析、消息或通知。
 - 后台任务立即返回编号并提示不要重复提交，完成后通知主模型。
   `send_media` 成功或取消不通知，最终失败或未确认（含 QQ 视频超时）会异步通知主模型并写日志；不自动补发失败说明或重试。
-- `search_media` 只查已启用且支持搜索的平台；指定 `platform` 只查它，否则按顺序试到首个有结果平台。
+- `search_media` 只查已启用且支持搜索的平台；指定 `platform` 只查它，否则按顺序试到首个有结果平台；
   同步执行，默认预算 45 秒；预算不足或渲染/写入/发送失败只返回文字候选。
-  封面先校验 URL 再加载；全部候选无封面时为纯文字卡，有封面但取图失败时保留占位；仍照常生成。
-  封面/渲染/发送/写入失败汇总一条 WARNING（数量、阶段、域名与首条错误，参数脱敏）。
-  搜索结果是外部数据，不自动解析、下载或理解，也无等待选择。
-  每个聊天最近一次非空搜索的候选只在插件内存（约 30 分钟、最多 64 个聊天，重启清空），不注入模型上下文；
-  看不到链接时，指定编号后调 `parse_link(candidate_index=编号)` 即可，不触发搜索或发图。
-  同批候选图只发一次并返回 `already_sent`，失败可重试，新批次正常发送；
-  重复搜索本身不拦截。
+  翻页传 `page`（从 1 开始）；第 2 页起带同一 `platform`，卡片标页码，编号只在本页有效。
+  封面先校验 URL 再加载；全无封面为纯文字卡，有封面但取图失败保留占位；失败汇总一条 WARNING（数量、阶段、域名与首条错误）。
+  搜索结果是外部数据，不自动解析、下载或理解，无等待选择。
+  最近一次非空搜索的候选只存内存（约 30 分钟、最多 64 个聊天，重启清空），不注入模型上下文；
+  看不到链接时调 `parse_link(candidate_index=编号)`，不触发搜索或发图。
+  同批候选图只发一次并返回 `already_sent`，失败可重试；重复搜索不拦截。
+  新搜索卡发送成功后，仅 QQ OneBot 会 `delete_msg` 撤回上一张本插件搜索卡；其他平台跳过，失败只写日志。
 
 ## 配置速查
 
-在 KiraAI 插件配置页填写，schema 提示有各项完整说明。
+在 KiraAI 插件配置页填写，schema 有各项完整说明。
 
 | 分组 | 关键项与默认值 |
 | --- | --- |
@@ -97,25 +97,24 @@ Cookie、代理和高级选项都可选，填错时 `parse_link` 会指明字段
 ## 注意事项
 
 - **只按需执行。
-  ** 只有 AI 调用工具才会解析、搜索、理解或发送；自动缓存只保存视频并提示路径。
+  ** AI 调用工具才解析、搜索、理解或发送；自动缓存只保存视频并提示路径。
   `parse_link` 与搜索提示不要用记忆工具保存，属软约束；会话历史由 KiraAI 管理，无法阻止模型或第三方插件写入。
 - **发送与 QQ。
-  ** QQ OneBot 视频走插件直发（等待 `qq_video_send_timeout_sec` 默认 180 秒），超时只表示没收到回执、视频可能还在发送：任务按失败收尾并继续占去重，不重试、不回退宿主链。
-  其他平台、QQ 官方机器人和媒体走 KiraAI 发送链，受约 10 秒回执超时和 base64 影响，大视频可能先报失败、稍后送达，尚未修复；以实际消息为准。
+  ** QQ OneBot 视频直发（等待 `qq_video_send_timeout_sec` 默认 180 秒），超时只表示没收到回执、视频可能还在发送：任务按失败收尾并继续占去重，不重试、不回退宿主链。
+  其他平台、QQ 官方机器人和媒体走 KiraAI 发送链，受约 10 秒回执超时和 base64 影响，大视频可能先报失败、稍后送达，尚未修复。
 - **同步解析超时。
-  ** `parse_link` 不另设等待时间，受 KiraAI 宿主 `bot_config.agent.tool_call_timeout`（默认 60 秒）控制；超时由宿主取消并报错，后台发送与理解任务不受此限制。
+  ** `parse_link` 不另设等待时间，受宿主 `bot_config.agent.tool_call_timeout`（默认 60 秒）控制；超时由宿主取消并报错，后台发送与理解任务不受此限制。
 - **重复调用去重。
-  ** `parse_link` 对同一聊天、动作、首链接及平台/下载或发送类型/是否理解与问题相同，在处理中及成功后 `dedupe_window_sec`（默认 300 秒，0 关闭）内只返回提示，不建任务、不解析、不发送；失败、取消和普通超时立即释放，QQ 视频直发超时继续占保护时间。
-  只按文字第一条链接判断，不展开短链、不比较资源指纹；记录在内存，重启清空。
+  ** `parse_link` 对同一聊天、动作、首链接及平台/下载或发送类型/是否理解与问题相同，在处理中及成功后 `dedupe_window_sec`（默认 300 秒，0 关闭）内只提示，不建任务、不解析、不发送；失败、取消和普通超时立即释放，QQ 视频直发超时继续占保护时间。
+  只按第一条链接判断，不展开短链、不比较资源指纹；记录在内存，重启清空。
 - **代理 fake-IP 兼容。
-  ** `fake_ip_compat=true` 只处理系统 DNS 把域名全解析到 `fake_ip_cidrs`（默认 `198.18.0.0/15`）的情况；
-  此时按序用 `fake_ip_doh_urls` 查 A/AAAA，全是公网单播才放行，否则拒绝并写警告。
-  字面内网 IP、`localhost` 类主机名和其他内网解析仍拒绝，重定向逐跳复核，QQ 自动缓存受控放行不变；DoH 填错或失败会拒绝，改后看日志确认。
+  ** `fake_ip_compat=true` 时，系统 DNS 把域名全解析到 `fake_ip_cidrs`（默认 `198.18.0.0/15`），按序用 `fake_ip_doh_urls` 查 A/AAAA，全为公网单播才放行，否则拒绝。
+  字面内网 IP、`localhost` 类主机名和其他内网解析仍拒绝，重定向逐跳复核，QQ 自动缓存受控放行不变；DoH 填错或失败会拒绝，看日志确认。
 - **自动缓存范围。
   ** 只处理视频，不含语音、音频或 `Record`；跳过 bot 自身消息。
   `scope=mentioned` 只处理被 @/引用机器人/私聊，`batch`/`all` 扩大范围，`off` 关闭。
   记录只在内存，按内容去重，受 `max_file_mb=20`、`max_total_mb=2048`、`ttl_hours=24` 限制。
-  QQ 消息来源解析到内网时可受控放行，但用户直链、`parse_link`、`search_media` 和其他适配器仍严格检查；
+  QQ 来源解析到内网时可受控放行，用户直链、`parse_link`、`search_media` 和其他适配器仍严格检查；
   大小、TTL、并发、超时和字面内网 IP/重定向限制不放宽。
 - **会话与文件。
   ** 追问只限同一聊天，`session_id` 只在内存，默认 24 小时、最多 20 个，重启失效；
@@ -125,13 +124,13 @@ Cookie、代理和高级选项都可选，填错时 `parse_link` 会指明字段
 - **能力边界。
   ** 不发送解析结果信息卡，不提供模型组切换；平台管理、Cookie、扫码登录与预览在「万能解析」页；
   一次只用 `section_vision` 的一个模型。
-  音频沿用同一工具，OpenAI 兼容接口需支持音频输入。
-  搜索覆盖 19 个平台（默认启用 18 个，清单见 [PARSERS.md](PARSERS.md)），缺 Cookie、改版或登录态时返回可读提示或空结果；
+  音频沿用同一工具，兼容接口需支持音频输入。
+  搜索覆盖 19 个平台（默认启用 18 个，见 [PARSERS.md](PARSERS.md)），缺 Cookie、改版或登录态时返回提示或空结果；
   解析和封面仍校验内网与大小/时长，清晰度只用平台已有版本，不二压、不绕过限制。
 
 ### 大文件与反向代理
 
-OpenAI 兼容接口把媒体放进一次 JSON 请求：超过阈值后分块读取并流式发送，不留 Base64 副本，仍受代理上限约束；
+OpenAI 兼容接口把媒体放进一次 JSON 请求：超过阈值后分块读取并流式发送，不留 Base64 副本；
 512 MB 原始媒体约 683 MB。
 Gemini 原生超过内联阈值后走 Files API，每块最多 8 MiB，大小上限与压缩目标看 `section_vision.gemini_max_mb`。
 Nginx 需放行请求体并延长超时：
@@ -143,15 +142,16 @@ proxy_read_timeout 1800s;
 proxy_send_timeout 1800s;
 ```
 
-Cloudflare Free/Pro 的默认上限约 100 MB，且可能更早超时；
+Cloudflare Free/Pro 默认上限约 100 MB，且可能更早超时；
 可改用 DNS-only 子域名或调整套餐。
-请求体过大通常返回 413，反向代理等待源站超时返回 524；
-连接中断或超时查网络、代理与 `section_vision.timeout_sec`、`section_tasks.task_timeout_sec`。
+请求体过大通常返回 413，反代等待源站超时返回 524；
+连接中断或超时查网络、代理和对应超时设置。
 
 ## 常见问题
 
 - **发了链接或视频，机器人没反应？** 插件不会被动解析或自动理解，请让 AI 主动调用工具。
 - **同一个链接再解析只收到提示？** 等 `section_parser.dedupe_window_sec`（默认 300 秒）过期，或设为 0 关闭。
+- **搜索和评论能翻页吗？** `search_media` 翻页传 `page`（第 2 页起带同一平台）；解析页评论可继续加载，`parse_link` 只返回首批评论。
 
 ## 开发与测试
 
@@ -163,7 +163,7 @@ python -m pytest tests -q
 ```
 
 测试全部离线：视觉模型、平台解析与搜索、B 站直链和下载都用本地假服务。
-真实 QQ 协议端/文件下载、Gemini / Files API、Nginx / Cloudflare 等需部署后验证。
+QQ 协议端/文件下载、QQ 旧搜索卡撤回、Gemini / Files API、Nginx / Cloudflare 等需部署后验证。
 测试要求 PATH 中或 `section_media.ffmpeg_path` 下能找到 `ffmpeg` 和 `ffprobe`。
 
 ## 来源与许可

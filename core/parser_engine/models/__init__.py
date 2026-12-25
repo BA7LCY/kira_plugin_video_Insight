@@ -26,6 +26,7 @@ from .media import MediaSource, MediaUpdate
 from .post import (
     Author,
     Comment,
+    CommentThread,
     Platform,
     Post,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "AudioContent",
     "Author",
     "Comment",
+    "CommentThread",
     "Content",
     "DownloadPlan",
     "DownloadTrack",

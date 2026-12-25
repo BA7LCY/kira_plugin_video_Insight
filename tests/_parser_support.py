@@ -66,10 +66,10 @@ class FakeResponse:
         self._json = json
         self.content = FakeContent(body)
 
-    async def text(self) -> str:
+    async def text(self, *args: Any, **kwargs: Any) -> str:
         return self._text
 
-    async def json(self) -> Any:
+    async def json(self, *args: Any, **kwargs: Any) -> Any:
         if self._json is not None:
             return self._json
         return json_module.loads(self._text)

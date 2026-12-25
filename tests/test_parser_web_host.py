@@ -421,7 +421,9 @@ def test_host_search_and_server_thumbnail_preview(host, monkeypatch):
         headers=AUTH,
     )
     assert response.status_code == 200, response.text
-    items = response.json()
+    body = response.json()
+    assert body["next_page"] == 2
+    items = body["items"]
     assert search_calls == [("bilibili", "测试", 1, 18)]
     assert items[0]["title"] == "测试视频"
     assert items[0]["summary"] == "测试简介"

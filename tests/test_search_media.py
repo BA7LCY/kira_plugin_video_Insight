@@ -19,6 +19,7 @@ from _parser_support import make_engine_config
 from _support import (
     FakeAdapter,
     FakePluginContext,
+    FakeQQClient,
     make_base_config,
     make_batch_event,
     merge_config,
@@ -399,7 +400,7 @@ def test_search_media_returns_numbered_candidates_and_sends_card(
             assert captured["format"] == "JPEG"
             assert captured["mode"] == "RGB"
             # Blitz 默认主题每行 3 张卡片，三张有封面的候选按 3 列网格渲染。
-            assert captured["size"] == (952, 282)
+            assert captured["size"] == (952, 342)
             assert len(ctx.sent) == 1
             assert [entry[0] for entry in ctx.log] == ["send"]
             assert not list((plugin._work_root).glob("search_candidates_*.jpg"))
@@ -1496,7 +1497,7 @@ class _StubSearchParser:
 
 
 def _service_with(parsers, *, max_size=1024):
-    service = ParserService(SimpleNamespace(max_size=max_size))
+    service = ParserService(SimpleNamespace(max_size=max_size, parser=SimpleNamespace()))
     service._initialized = True
     service._parsers = {parser.platform.name: parser for parser in parsers}
     return service
@@ -1549,6 +1550,7 @@ def test_parser_service_search_orchestration_and_platform_resolution():
         assert [result.source_id for result in batch.results] == [
             "BV1test1",
             "BV1test2",
+            "BV1test3",
         ]
         for stub in (first, broken, weibo):
             assert stub.search_calls == [{"keyword": "猫咪", "page": 1, "count": 2}]
@@ -1566,7 +1568,16 @@ def test_parser_service_search_orchestration_and_platform_resolution():
         assert selected.attempted_platforms == ["douyin"]
         assert [result.source_id for result in selected.results] == ["BV1test5"]
         assert other.search_calls == []
-        assert douyin.search_calls == [{"keyword": "猫咪", "page": 1, "count": 5}]
+        paged = await selected_service.search_batch(
+            "猫咪", platform_name="douyin", page=2, count=5
+        )
+        assert paged.platform == "douyin"
+        assert [result.source_id for result in paged.results] == ["BV1test5"]
+        assert other.search_calls == []
+        assert douyin.search_calls == [
+            {"keyword": "猫咪", "page": 1, "count": 5},
+            {"keyword": "猫咪", "page": 2, "count": 5},
+        ]
 
         with pytest.raises(
             UnsupportedLinkError,
@@ -1722,5 +1733,359 @@ def test_search_settings_clamp_and_tool_budget(tmp_path, ffmpeg_tools):
             assert plugin._search_budget_seconds() == 45.0
             ctx.tool_call_timeout = 5.0
             assert plugin._search_budget_seconds() == pytest.approx(3.0)
+
+    asyncio.run(scenario())
+
+def _assert_message_ids_hidden(ctx, outputs, logger=None):
+    """断言工具输出、卡片和日志都不含假宿主的消息编号。"""
+    for output in outputs:
+        assert "fake-" not in output
+    for _, chain in ctx.sent:
+        for element in chain.message_list:
+            assert "fake-" not in str(getattr(element, "image", ""))
+            assert "fake-" not in str(getattr(element, "caption", ""))
+    if logger is not None:
+        assert all("fake-" not in text for _, text in logger.entries)
+
+
+def test_search_media_rejects_invalid_page_and_page_without_platform(
+    tmp_path, ffmpeg_tools
+):
+    async def scenario():
+        adapter = FakeAdapter()
+        parser = FakeSearchParser(results=[_result(1, thumbnail="")])
+        async with _running(
+            tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
+        ) as (plugin, ctx):
+            event = make_batch_event(adapter)
+            expected = (
+                f"参数 page 必须是 1 到 {plugin_main.MAX_SEARCH_PAGE} 的整数"
+                "（从 1 开始）。"
+            )
+            invalid_pages = [
+                0,
+                -1,
+                plugin_main.MAX_SEARCH_PAGE + 1,
+                True,
+                False,
+                1.5,
+                "0",
+                str(plugin_main.MAX_SEARCH_PAGE + 1),
+                "1.5",
+                "abc",
+                "²",
+                [2],
+            ]
+            for page in invalid_pages:
+                output = await plugin._tool_search_media(
+                    event, keyword="猫", page=page
+                )
+                assert output == expected
+            output = await plugin._tool_search_media(event, keyword="猫", page=2)
+            assert "翻到第 2 页需要同时提供与上一页相同的 platform" in output
+            output = await plugin._tool_search_media(
+                event, keyword="猫", platform="   ", page=2
+            )
+            assert "翻到第 2 页需要同时提供与上一页相同的 platform" in output
+            assert parser.search_calls == []
+            assert parser.parse_calls == []
+            assert ctx.sent == []
+            assert ctx.event_bus.events == []
+
+    asyncio.run(scenario())
+
+
+def test_search_media_page_defaults_and_string_acceptance(tmp_path, ffmpeg_tools):
+    async def scenario():
+        adapter = FakeAdapter()
+        parser = FakeSearchParser(results=[_result(1, thumbnail="")])
+        async with _running(
+            tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
+        ) as (plugin, ctx):
+            event = make_batch_event(adapter)
+            cases = [
+                ({}, 1, "", "未指定"),
+                ({"page": None}, 1, "", "未指定"),
+                ({"page": "   "}, 1, "", "未指定"),
+                (
+                    {"page": " 3 ", "platform": "哔哩哔哩"},
+                    3,
+                    "bilibili",
+                    "哔哩哔哩",
+                ),
+            ]
+            for index, (kwargs, expected_page, expected_code, expected_platform) in (
+                enumerate(cases)
+            ):
+                output = await plugin._tool_search_media(
+                    event, keyword=f"猫{index}", **kwargs
+                )
+                payload = _unwrap(output)
+                assert payload["page"] == expected_page
+                assert payload["platform_code"] == expected_code
+                assert payload["platform"] == expected_platform
+                assert payload["candidate_image"] == "sent"
+            assert parser.search_calls == [
+                {
+                    "keyword": "猫0",
+                    "platform_name": "",
+                    "page": 1,
+                    "count": 9,
+                },
+                {
+                    "keyword": "猫1",
+                    "platform_name": "",
+                    "page": 1,
+                    "count": 9,
+                },
+                {
+                    "keyword": "猫2",
+                    "platform_name": "",
+                    "page": 1,
+                    "count": 9,
+                },
+                {
+                    "keyword": "猫3",
+                    "platform_name": "bilibili",
+                    "page": 3,
+                    "count": 9,
+                },
+            ]
+            assert len(ctx.sent) == 4
+            assert parser.parse_calls == []
+            assert ctx.event_bus.events == []
+
+    asyncio.run(scenario())
+
+
+def test_search_media_page_two_passes_page_and_renders_card_header(
+    tmp_path, ffmpeg_tools, monkeypatch
+):
+    async def scenario():
+        adapter = FakeAdapter()
+        parser = FakeSearchParser(results=[_result(1, thumbnail="")])
+        documents: list[str] = []
+        render_jpeg = blitz_py.render_jpeg
+
+        def capture_markup(document, **options):
+            documents.append(document)
+            return render_jpeg(document, **options)
+
+        monkeypatch.setattr(blitz_py, "render_jpeg", capture_markup)
+        async with _running(
+            tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
+        ) as (plugin, ctx):
+            event = make_batch_event(adapter)
+            output = await plugin._tool_search_media(
+                event, keyword="猫咪 合集", platform="哔哩哔哩", page="2"
+            )
+            payload = _unwrap(output)
+
+            assert payload["keyword"] == "猫咪 合集"
+            assert payload["platform"] == "哔哩哔哩"
+            assert payload["platform_code"] == "bilibili"
+            assert payload["page"] == 2
+            assert payload["candidate_image"] == "sent"
+            assert payload["candidate_count"] == 1
+            assert parser.search_calls == [
+                {
+                    "keyword": "猫咪 合集",
+                    "platform_name": "bilibili",
+                    "page": 2,
+                    "count": 9,
+                }
+            ]
+            assert parser.thumbnail_calls == []
+            assert len(documents) == 1
+            document = documents[0]
+            assert "搜索：猫咪 合集" in document
+            assert "<span>哔哩哔哩 · 第 2 页</span>" in document
+            assert 'class="grid text-results"' in document
+            assert len(ctx.sent) == 1
+            assert parser.parse_calls == []
+            assert ctx.event_bus.events == []
+
+    asyncio.run(scenario())
+
+
+def test_search_media_qq_recalls_previous_card_only_after_new_card_sends(
+    tmp_path, ffmpeg_tools, monkeypatch
+):
+    async def scenario():
+        logger = _RecordingLogger()
+        monkeypatch.setattr(plugin_main, "logger", logger)
+        client = FakeQQClient()
+        adapter = FakeAdapter(name="qq", platform="qq", client=client)
+        parser = FakeSearchParser(results=[_result(1, thumbnail="")])
+        async with _running(
+            tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
+        ) as (plugin, ctx):
+            event = make_batch_event(adapter)
+            first = await plugin._tool_search_media(
+                event, keyword="猫咪", platform="bilibili", page=1
+            )
+            first_payload = _unwrap(first)
+            assert first_payload["page"] == 1
+            assert first_payload["candidates"][0]["title"] == "候选标题 1"
+            assert first_payload["candidate_image"] == "sent"
+            assert client.calls == []
+
+            parser.results = [_result(2, thumbnail="")]
+            second = await plugin._tool_search_media(
+                event, keyword="猫咪", platform="bilibili", page=2
+            )
+            second_payload = _unwrap(second)
+            assert second_payload["page"] == 2
+            assert second_payload["candidates"][0]["title"] == "候选标题 2"
+            assert second_payload["candidate_image"] == "sent"
+            assert client.calls == [
+                {
+                    "action": "delete_msg",
+                    "params": {"message_id": "fake-1"},
+                    "timeout": plugin_main.SEARCH_CARD_RECALL_TIMEOUT,
+                }
+            ]
+            assert len(ctx.sent) == 2
+
+            third = await plugin._tool_search_media(
+                event, keyword="猫咪", platform="bilibili", page=2
+            )
+            third_payload = _unwrap(third)
+            assert third_payload["page"] == 2
+            assert third_payload["candidate_image"] == "already_sent"
+            assert len(ctx.sent) == 2
+            assert len(client.calls) == 1
+            _assert_message_ids_hidden(ctx, (first, second, third), logger)
+            assert parser.parse_calls == []
+            assert ctx.event_bus.events == []
+
+    asyncio.run(scenario())
+
+
+def test_search_media_does_not_recall_when_new_card_send_fails(
+    tmp_path, ffmpeg_tools
+):
+    async def scenario():
+        client = FakeQQClient()
+        adapter = FakeAdapter(name="qq", platform="qq", client=client)
+        parser = FakeSearchParser(results=[_result(1, thumbnail="")])
+        async with _running(
+            tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
+        ) as (plugin, ctx):
+            event = make_batch_event(adapter)
+            await plugin._tool_search_media(
+                event, keyword="猫咪", platform="bilibili", page=1
+            )
+            assert client.calls == []
+
+            async def reject(session, chain, bot=None):
+                del session, chain, bot
+                return SimpleNamespace(
+                    ok=False,
+                    is_notice=False,
+                    message_id="",
+                    err="发送失败（测试）",
+                    history_id=None,
+                )
+
+            ctx.send_message_chain = reject
+            parser.results = [_result(2, thumbnail="")]
+            output = await plugin._tool_search_media(
+                event, keyword="猫咪", platform="bilibili", page=2
+            )
+            payload = _unwrap(output)
+            assert payload["candidate_image"] == "not_sent"
+            assert payload["page"] == 2
+            assert len(ctx.sent) == 1
+            assert client.calls == []
+            assert parser.parse_calls == []
+            assert ctx.event_bus.events == []
+
+    asyncio.run(scenario())
+
+
+def test_search_media_does_not_recall_for_non_onebot_qq(
+    tmp_path, ffmpeg_tools
+):
+    async def scenario():
+        client = FakeQQClient()
+        adapter = FakeAdapter(
+            name="qq_official", platform="QQ Official", client=client
+        )
+        parser = FakeSearchParser(results=[_result(1, thumbnail="")])
+        async with _running(
+            tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
+        ) as (plugin, ctx):
+            event = make_batch_event(adapter)
+            first = await plugin._tool_search_media(
+                event, keyword="猫咪", platform="bilibili", page=1
+            )
+            second = await plugin._tool_search_media(
+                event, keyword="猫咪", platform="bilibili", page=2
+            )
+            assert _unwrap(first)["candidate_image"] == "sent"
+            assert _unwrap(second)["candidate_image"] == "sent"
+            assert client.calls == []
+            assert len(ctx.sent) == 2
+            _assert_message_ids_hidden(ctx, (first, second))
+            assert parser.parse_calls == []
+            assert ctx.event_bus.events == []
+
+    asyncio.run(scenario())
+
+
+def test_search_media_qq_recall_failures_only_write_logs(
+    tmp_path, ffmpeg_tools, monkeypatch
+):
+    async def scenario():
+        logger = _RecordingLogger()
+        monkeypatch.setattr(plugin_main, "logger", logger)
+        client = FakeQQClient(error=RuntimeError("delete_msg failed"))
+        adapter = FakeAdapter(name="qq", platform="qq", client=client)
+        parser = FakeSearchParser(results=[_result(1, thumbnail="")])
+        async with _running(
+            tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
+        ) as (plugin, ctx):
+            event = make_batch_event(adapter)
+            first = await plugin._tool_search_media(
+                event, keyword="猫咪", platform="bilibili", page=1
+            )
+            second = await plugin._tool_search_media(
+                event, keyword="猫咪", platform="bilibili", page=2
+            )
+            assert _unwrap(second)["candidate_image"] == "sent"
+            assert _unwrap(second)["page"] == 2
+            assert [call["params"] for call in client.calls] == [
+                {"message_id": "fake-1"}
+            ]
+
+            client.error = None
+            client.responses = [
+                {"status": "failed", "retcode": -1, "message": "not found"}
+            ]
+            third = await plugin._tool_search_media(
+                event, keyword="猫咪", platform="bilibili", page=3
+            )
+            assert _unwrap(third)["candidate_image"] == "sent"
+            assert _unwrap(third)["page"] == 3
+            assert [call["params"] for call in client.calls] == [
+                {"message_id": "fake-1"},
+                {"message_id": "fake-2"},
+            ]
+            warnings = [
+                text for level, text in logger.entries if level == "warning"
+            ]
+            assert (
+                "Video Insight could not recall the previous search card: "
+                "RuntimeError" in warnings
+            )
+            assert (
+                "Video Insight could not recall the previous search card: "
+                "platform rejected the request" in warnings
+            )
+            _assert_message_ids_hidden(ctx, (first, second, third), logger)
+            assert len(ctx.sent) == 3
+            assert parser.parse_calls == []
+            assert ctx.event_bus.events == []
 
     asyncio.run(scenario())

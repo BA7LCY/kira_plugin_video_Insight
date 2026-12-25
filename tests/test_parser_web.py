@@ -13,6 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 from video_insight_plugin.core.errors import ParserWebError
+from video_insight_plugin.core.parser_engine.cache import Page
 from video_insight_plugin.core.parser_engine.config import (
     PluginConfig,
     build_parser_config,
@@ -30,6 +31,7 @@ from video_insight_plugin.core.parser_engine.models import (
     AudioContent,
     Author,
     Comment,
+    CommentThread,
     FileContent,
     GalleryContent,
     ImageContent,
@@ -78,6 +80,8 @@ class FakeService:
         self.credentials = {"bilibili": "valid"}
         self.enabled_calls: list[tuple[str, bool]] = []
         self.enabled_error: Exception | None = None
+        self.cookie_calls: list[tuple[str, str]] = []
+        self.config: PluginConfig | None = None
         self.search_calls: list[tuple[str, str, int, int]] = []
         self.search_results: list[Post] = []
         self.search_error: Exception | None = None
@@ -88,6 +92,8 @@ class FakeService:
         self.parse_search_calls: list[Post] = []
         self.parse_result: Post | None = None
         self.parse_error: Exception | None = None
+        self.comment_results: list[object] = []
+        self.comment_calls: list[tuple[str, CommentThread, object]] = []
         self.parse_gate: asyncio.Event | None = None
         self.media_updates: dict[object, MediaUpdate] = {}
         self.media_raise: Exception | None = None
@@ -125,6 +131,17 @@ class FakeService:
         if enabled:
             self.enabled.append(Platform(name, f"{name}-display"))
 
+    def set_platform_cookies(
+        self, platform: str, cookies: str, *, expected: str | None = None
+    ) -> bool:
+        self.cookie_calls.append((platform, cookies))
+        if self.config is not None:
+            saved = self.config.set_cookies(platform, cookies, expected=expected)
+            if not saved:
+                return False
+        self.credentials[platform] = "valid" if cookies else "missing"
+        return True
+
     async def search(
         self, platform: str, keyword: str, *, page: int = 1, count: int = 10
     ) -> list[Post]:
@@ -142,6 +159,15 @@ class FakeService:
     async def parse_search_result(self, candidate: Post) -> Post:
         self.parse_search_calls.append(candidate)
         return await self._parse_result()
+
+    async def get_comment_page(
+        self, platform: str, thread: CommentThread, position: object
+    ) -> Page[Comment]:
+        self.comment_calls.append((platform, thread, position))
+        result = self.comment_results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
 
     async def _parse_result(self) -> Post:
         if self.parse_gate is not None:
@@ -201,6 +227,7 @@ def _controller(tmp_path: Path, **config_kwargs):
     _ensure_parser_classes()
     service = FakeService()
     config = _make_config(tmp_path, **config_kwargs)
+    service.config = config
     logger = _logger()
     return ParserWebController(config, service, logger=logger), service, config, logger
 
@@ -384,9 +411,11 @@ def test_search_paginates_and_assigns_candidate_ids(tmp_path):
         )
         service.search_results = [server_cover, direct_cover]
 
-        items = await controller.search(
+        response = await controller.search(
             {"platform": "bilibili", "keyword": "  猫  ", "page": 2}
         )
+        items = response["items"]
+        assert response["next_page"] == 3
         assert service.search_calls == [("bilibili", "猫", 2, 18)]
         assert len(items) == 2
         first = items[0]
@@ -557,7 +586,9 @@ def test_search_returns_upstream_post_fields_without_media_urls(tmp_path):
         )
         service.search_results = [rich]
 
-        item = (await controller.search({"platform": "bilibili", "keyword": "富"}))[0]
+        item = (await controller.search({"platform": "bilibili", "keyword": "富"}))[
+            "items"
+        ][0]
 
         assert item["candidate_id"]
         assert item["platform"] == {"name": "bilibili", "display_name": "B站"}
@@ -614,7 +645,9 @@ def test_search_thumbnail_publishes_image_and_reports_failures(tmp_path):
             ),
         )
         service.search_results = [result]
-        items = await controller.search({"platform": "bilibili", "keyword": "猫"})
+        items = (await controller.search({"platform": "bilibili", "keyword": "猫"}))[
+            "items"
+        ]
         candidate_id = items[0]["candidate_id"]
 
         source = result.cover.source
@@ -679,7 +712,8 @@ def test_search_thumbnail_publishes_image_and_reports_failures(tmp_path):
             url="https://www.bilibili.com/video/BV3",
         )
         service.search_results = [no_cover]
-        items = await controller.search({"platform": "bilibili", "keyword": "空"})
+        result = await controller.search({"platform": "bilibili", "keyword": "空"})
+        items = result["items"]
         with pytest.raises(ParserWebError) as excinfo:
             await controller.search_thumbnail(items[0]["candidate_id"])
         assert excinfo.value.code == "expiredResult"
@@ -736,6 +770,7 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
             location="北京",
             pinned=True,
             author_liked=True,
+            author_replied=True,
         )
         repost = Post(
             platform=Platform("bilibili", "B站"),
@@ -858,6 +893,9 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
             "items",
             "comments",
             "comment_count",
+            "comment_cursor",
+            "comment_state",
+            "comment_preview_limit",
             "view_count",
             "like_count",
             "favorite_count",
@@ -882,6 +920,9 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
         assert serialized["url"] == "https://example.com/video"
         assert serialized["cover"] == 2
         assert serialized["comment_count"] == 1
+        assert serialized["comment_cursor"] is None
+        assert serialized["comment_state"] is None
+        assert serialized["comment_preview_limit"] == 5
         assert serialized["view_count"] == 1234
         assert serialized["like_count"] == 56
         assert serialized["favorite_count"] == 7
@@ -964,6 +1005,9 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
         assert comment_payload["device"] == ""
         assert comment_payload["pinned"] is True
         assert comment_payload["author_liked"] is True
+        assert comment_payload["author_replied"] is True
+        assert comment_payload["replies"][0]["author_liked"] is False
+        assert comment_payload["replies"][0]["author_replied"] is False
         assert media[comment_payload["avatar"]]["status"] == "ready"
         assert comment_payload["contents"][0] == {"text": "评论正文"}
         sticker_content = comment_payload["contents"][1]
@@ -1320,7 +1364,9 @@ def test_parse_uses_candidate_id_and_falls_back_when_missing(tmp_path):
             cover=ImageContent(source=_remote("https://i0.hdslb.com/candidate.jpg")),
         )
         service.search_results = [candidate]
-        items = await controller.search({"platform": "bilibili", "keyword": "猫"})
+        items = (await controller.search({"platform": "bilibili", "keyword": "猫"}))[
+            "items"
+        ]
         candidate_id = items[0]["candidate_id"]
         parsed = Post(
             platform=Platform("bilibili", "B站"),
@@ -1555,3 +1601,153 @@ def test_parser_web_error_carries_code_and_status():
     error = ParserWebError("requestFailed", 502)
     assert error.code == "requestFailed"
     assert error.status_code == 502
+
+
+def test_comment_pages_use_preview_cursor_and_cache_repeated_requests(tmp_path):
+    async def scenario():
+        controller, service, _config, _log = _controller(tmp_path)
+        thread = CommentThread(
+            kind="video", source_id="BV1", state="more", next_position="p2"
+        )
+        preview = Comment("预览", source_id="c1", author_liked=True)
+        service.parse_result = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BV1",
+            comments=[preview],
+            comment_count=12,
+            comment_thread=thread,
+        )
+        job_id = (await controller.parse({"text": "https://example.com/video"}))["id"]
+        await controller.jobs[job_id].task
+        payload = controller.result(job_id)
+        assert payload["status"] == "done"
+        serialized = payload["result"]
+        cursor = serialized["comment_cursor"]
+        assert cursor
+        assert serialized["comment_state"] is None
+        assert serialized["comment_count"] == 12
+        assert serialized["comment_preview_limit"] == 5
+        assert serialized["comments"][0]["author_liked"] is True
+        assert serialized["comments"][0]["author_replied"] is False
+
+        service.comment_results = [LoginRequiredError("login")]
+        with pytest.raises(ParserWebError) as excinfo:
+            await controller.comments(job_id, cursor)
+        assert excinfo.value.code == "loginRequired"
+        assert excinfo.value.status_code == 403
+        assert service.comment_calls == [("bilibili", thread, "p2")]
+
+        service.comment_results = [
+            Page(
+                (
+                    Comment("新评论", source_id="c2", author_replied=True),
+                    Comment("重复评论", source_id="c1"),
+                ),
+                next_position="p3",
+                total=12,
+            )
+        ]
+        first = await controller.comments(job_id, cursor)
+        assert [item["author"] for item in first["comments"]] == ["新评论"]
+        assert first["comments"][0]["author_replied"] is True
+        assert first["comments"][0]["author_liked"] is False
+        assert first["next_cursor"] and first["next_cursor"] != cursor
+        assert first["comment_count"] == 12
+        assert first["first_page_only"] is False
+        assert isinstance(first["media"], list)
+
+        repeated = await controller.comments(job_id, cursor)
+        assert repeated == first
+        assert len(service.comment_calls) == 2
+
+        service.comment_results = [ParseException("temporary")]
+        with pytest.raises(ParserWebError) as excinfo:
+            await controller.comments(job_id, first["next_cursor"])
+        assert excinfo.value.code == "commentsFailed"
+        assert excinfo.value.status_code == 502
+
+        service.comment_results = [
+            Page((Comment("尾页", source_id="c3"),), total=12)
+        ]
+        last = await controller.comments(job_id, first["next_cursor"])
+        assert [item["author"] for item in last["comments"]] == ["尾页"]
+        assert last["next_cursor"] is None
+        assert service.comment_calls[-1] == ("bilibili", thread, "p3")
+
+        with pytest.raises(ParserWebError) as excinfo:
+            await controller.comments(job_id, "missing")
+        assert excinfo.value.code == "invalidInput"
+        with pytest.raises(ParserWebError) as excinfo:
+            await controller.comments("missing", cursor)
+        assert excinfo.value.code == "expiredResult"
+
+    asyncio.run(scenario())
+
+
+def test_comment_pages_report_preview_only_and_repeated_batches(tmp_path):
+    async def scenario():
+        controller, service, _config, _log = _controller(tmp_path)
+        service.parse_result = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BV1",
+            comments=[Comment("只看预览", source_id="c1")],
+            comment_count=3,
+            comment_thread=CommentThread(
+                kind="video",
+                source_id="BV1",
+                state="preview_only",
+            ),
+        )
+        job_id = (await controller.parse({"text": "https://example.com/video"}))["id"]
+        await controller.jobs[job_id].task
+        serialized = controller.result(job_id)["result"]
+        assert serialized["comment_state"] == "commentPreviewOnly"
+        assert serialized["comment_cursor"] is None
+        with pytest.raises(ParserWebError) as excinfo:
+            await controller.comments(job_id, "")
+        assert excinfo.value.code == "invalidInput"
+        assert service.comment_calls == []
+
+        service.parse_result = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BV1",
+            comments=[Comment("起始", source_id="c1")],
+            comment_count=3,
+            comment_thread=CommentThread(
+                kind="video", source_id="BV1", state="more", next_position="start"
+            ),
+        )
+        repeated_job = (await controller.parse({"text": "https://example.com/video"}))[
+            "id"
+        ]
+        await controller.jobs[repeated_job].task
+        repeated_cursor = controller.result(repeated_job)["result"]["comment_cursor"]
+        service.comment_results = [
+            Page((Comment("下一页", source_id="c2"),), next_position="start")
+        ]
+        with pytest.raises(ParserWebError) as excinfo:
+            await controller.comments(repeated_job, repeated_cursor)
+        assert excinfo.value.code == "commentsFailed"
+
+        service.parse_result = Post(
+            platform=Platform("bilibili", "B站"),
+            source_id="BV1",
+            comments=[Comment("起始", source_id="c1")],
+            comment_count=3,
+            comment_thread=CommentThread(
+                kind="video", source_id="BV1", state="more", next_position="start"
+            ),
+        )
+        batch_job = (await controller.parse({"text": "https://example.com/video"}))["id"]
+        await controller.jobs[batch_job].task
+        batch_cursor = controller.result(batch_job)["result"]["comment_cursor"]
+        service.comment_results = [
+            Page((Comment("第一页", source_id="c2"),), next_position="next"),
+            Page((Comment("重复批次", source_id="c2"),), next_position="next-2"),
+        ]
+        first = await controller.comments(batch_job, batch_cursor)
+        with pytest.raises(ParserWebError) as excinfo:
+            await controller.comments(batch_job, first["next_cursor"])
+        assert excinfo.value.code == "commentsFailed"
+
+    asyncio.run(scenario())

@@ -106,7 +106,7 @@ def test_manifest_declares_expected_plugin_identity():
     manifest = _load_json("manifest.json")
     assert manifest["plugin_id"] == "video-insight"
     assert manifest["display_name"] == "视界解读"
-    assert manifest["version"] == "1.1.1"
+    assert manifest["version"] == "1.2.0"
     assert (
         manifest["repo"]
         == "https://github.com/BA7LCY/kira_plugin_video_Insight"
@@ -746,7 +746,7 @@ def test_readme_is_compact_and_covers_main_sections():
     readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
 
     assert (
-        "![version](https://img.shields.io/badge/version-1.1.1-4e9a06)"
+        "![version](https://img.shields.io/badge/version-1.2.0-4e9a06)"
         in readme
     )
 

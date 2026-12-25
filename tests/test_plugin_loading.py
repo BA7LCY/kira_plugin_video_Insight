@@ -233,8 +233,12 @@ def test_loads_through_real_plugin_manager(tmp_path, isolated_registry):
 
             search_params = registered["search_media"]["parameters"]
             assert search_params["type"] == "object"
-            assert set(search_params["properties"]) == {"keyword", "platform"}
+            assert set(search_params["properties"]) == {"keyword", "platform", "page"}
             assert search_params["required"] == ["keyword"]
+            page_param = search_params["properties"]["page"]
+            assert page_param["type"] == "integer"
+            assert page_param["minimum"] == 1
+            assert page_param["maximum"] == 999999
             search_description = registered["search_media"]["description"]
             assert "仅在用户有新的搜索需求时使用" in search_description
             assert "结合上下文直接复用对应链接调用 parse_link，不要重复搜索" in search_description

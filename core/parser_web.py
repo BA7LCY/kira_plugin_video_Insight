@@ -13,7 +13,7 @@ import base64
 import json
 import tomllib
 from collections import OrderedDict
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Hashable, Iterable
 from contextlib import aclosing
 from dataclasses import asdict, dataclass, field
 from math import isfinite
@@ -24,6 +24,7 @@ from typing import Any
 from uuid import uuid4
 
 from .errors import ParserWebError
+from .parser_engine.cache import PagePosition
 from .parser_serialize import serialize_post
 from .parser_engine.config import PluginConfig
 from .parser_engine.exception import (
@@ -37,6 +38,7 @@ from .parser_engine.exception import (
 from .parser_engine.models import (
     AudioContent,
     Comment,
+    CommentThread,
     FileContent,
     ImageContent,
     LinkContent,
@@ -243,6 +245,19 @@ class WebItem:
 
 
 @dataclass(slots=True)
+class CommentFeed:
+    """一次解析任务中某个评论续页游标的进度。"""
+
+    platform: str
+    thread: CommentThread
+    position: PagePosition | None = None
+    positions: set[PagePosition] = field(default_factory=set)
+    seen: set[str] = field(default_factory=set)
+    batches: set[frozenset[Hashable]] = field(default_factory=set)
+    previous: tuple[str, dict[str, Any]] | None = None
+
+
+@dataclass(slots=True)
 class ParseJob:
     """一次页面解析任务的状态和结果。"""
 
@@ -251,8 +266,48 @@ class ParseJob:
     error: str | None = None
     items: list[WebItem] = field(default_factory=list)
     assets: dict[MediaSource, WebAsset] = field(default_factory=dict)
+    items_by_source: dict[MediaSource, list[WebItem]] = field(default_factory=dict)
+    sticker_indexes: dict[MediaSource, int] = field(default_factory=dict)
+    comment_cursors: dict[str, CommentFeed] = field(default_factory=dict)
+    comment_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task[None] | None = None
     expires: float = 0
+
+    def add_item(self, item: WebItem, source: MediaSource | None = None) -> int:
+        """追加展示项，并在已有同源预览时直接复用令牌。"""
+        index = len(self.items)
+        self.items.append(item)
+        if source is not None:
+            if (asset := self.assets.get(source)) is None:
+                asset = self.assets[source] = WebAsset(source)
+            item.asset = asset
+            siblings = self.items_by_source.setdefault(source, [])
+            if asset.status == "ready":
+                item.preview_url = next(
+                    (
+                        sibling.preview_url
+                        for sibling in siblings
+                        if sibling.kind == item.kind and sibling.preview_url
+                    ),
+                    None,
+                )
+            siblings.append(item)
+        return index
+
+    def add_image(self, image: ImageContent | MediaSource | None) -> int | None:
+        """追加图片展示项并返回下标。"""
+        if isinstance(image, ImageContent):
+            return self.add_item(WebItem.from_content(image), image.source)
+        return self.add_item(WebItem("image"), image) if image is not None else None
+
+    def add_content_media(self, content: MediaContent) -> int:
+        """追加媒体项，并为视频或音频补上封面。"""
+        cover = None
+        if isinstance(content, (VideoContent, AudioContent)):
+            cover = self.add_image(content.cover)
+        elif isinstance(content, LivePhotoContent):
+            cover = self.add_image(content.preview)
+        return self.add_item(WebItem.from_content(content, cover=cover), content.source)
 
 
 @dataclass(frozen=True, slots=True)
@@ -401,7 +456,8 @@ class ParserWebController:
                 self.service.set_platform_enabled(parser_type, enabled_value)
             else:
                 assert cookies_text is not None
-                self.config.set_cookies(name, cookies_text)
+                if not self.service.set_platform_cookies(name, cookies_text):
+                    raise ParserWebError("platformSaveFailed", 500)
         except Exception as exc:
             self.logger.warning(
                 f"Could not save {name} platform settings ({type(exc).__name__})"
@@ -413,7 +469,7 @@ class ParserWebController:
         )
         return self._platform_payload(parser_type.platform, enabled, managed=True)
 
-    async def search(self, payload: Any) -> list[dict[str, Any]]:
+    async def search(self, payload: Any) -> dict[str, Any]:
         """搜索指定平台的候选视频，并为候选择缓存可继续解析的数据。"""
         if not isinstance(payload, dict):
             raise ParserWebError("invalidInput", 400)
@@ -428,6 +484,7 @@ class ParserWebController:
             or not isinstance(page, int)
             or isinstance(page, bool)
             or page < 1
+            or page > 999999
         ):
             raise ParserWebError("invalidInput", 400)
         if platform not in {
@@ -448,13 +505,16 @@ class ParserWebController:
             candidates.popitem(last=False)
 
         items: list[dict[str, Any]] = []
-        for post in posts[:count]:
+        for post in posts:
             while len(candidates) >= _MAX_SEARCH_CANDIDATES:
                 candidates.popitem(last=False)
             key = uuid4().hex
             candidates[key] = SearchEntry(post, now + self.config.result_ttl)
             items.append(self._search_item(post, key))
-        return items
+        return {
+            "items": items,
+            "next_page": page + 1 if posts and page < 999999 else None,
+        }
 
     def _search_item(self, post: Post, candidate_id: str) -> dict[str, Any]:
         """按上游 serialize_post 的字段集序列化候选，并附加候选编号。"""
@@ -600,6 +660,109 @@ class ParserWebController:
             "media": [item.to_payload() for item in job.items],
         }
 
+    async def comments(self, job_id: str, cursor: str = "") -> dict[str, Any]:
+        """按解析任务保存的续页游标读取下一页评论。"""
+        job = self._current_job(job_id)
+        if job is None:
+            raise ParserWebError("expiredResult", 404)
+
+        async with job.comment_lock:
+            if self._current_job(job_id) is not job:
+                raise ParserWebError("expiredResult", 404)
+            feed = job.comment_cursors.get(cursor)
+            if feed is None:
+                raise ParserWebError("invalidInput", 400)
+            previous = feed.previous
+            if previous is not None and cursor == previous[0]:
+                return {
+                    **previous[1],
+                    "media": [item.to_payload() for item in job.items],
+                }
+            try:
+                async with asyncio.timeout(self.config.network.common_timeout):
+                    page = await self.service.get_comment_page(
+                        feed.platform, feed.thread, feed.position
+                    )
+                if (
+                    page.next_position is not None
+                    and page.next_position in feed.positions
+                ):
+                    raise ParseException("Comment pagination repeated a position")
+                batch = frozenset(
+                    comment.source_id
+                    or (
+                        comment.author,
+                        comment.timestamp,
+                        comment.text,
+                        tuple(
+                            part.source.url
+                            for part in comment.contents
+                            if isinstance(part, ImageContent)
+                        ),
+                    )
+                    for comment in page.items
+                )
+                if page.next_position is not None and batch and batch in feed.batches:
+                    raise ParseException("Comment pagination repeated a batch")
+            except LoginRequiredError:
+                raise ParserWebError("loginRequired", 403) from None
+            except Exception as exc:
+                self.logger.debug(
+                    f"Parser WebUI could not load {feed.platform} comments "
+                    f"({type(exc).__name__})"
+                )
+                raise ParserWebError("commentsFailed", 502) from exc
+
+            if self._current_job(job_id) is not job:
+                raise ParserWebError("expiredResult", 404)
+            comments: list[Comment] = []
+            for comment in page.items:
+                if comment.source_id:
+                    if comment.source_id in feed.seen:
+                        continue
+                    feed.seen.add(comment.source_id)
+                comments.append(comment)
+
+            sources_before = set(job.assets)
+            serialized = self._serialize_comments(job, comments)
+            sources = tuple(
+                source for source in job.assets if source not in sources_before
+            )
+            if batch:
+                feed.batches.add(batch)
+            if previous is not None:
+                del job.comment_cursors[previous[0]]
+            feed.position = page.next_position
+            next_cursor = None
+            if feed.position is not None:
+                feed.positions.add(feed.position)
+                next_cursor = uuid4().hex
+                job.comment_cursors[next_cursor] = feed
+            result = {
+                "comments": serialized,
+                "next_cursor": next_cursor,
+                "comment_count": page.total,
+                "first_page_only": page.first_page_only,
+            }
+            feed.previous = (cursor, result)
+            try:
+                await self._load_job_assets(
+                    job,
+                    sources,
+                    platform=feed.platform,
+                    timeout=self.config.network.common_timeout,
+                )
+            finally:
+                for source in sources:
+                    asset = job.assets[source]
+                    if asset.status == "pending":
+                        asset.status = "failed"
+                        asset.error = "mediaUnavailable"
+            return {
+                **result,
+                "media": [item.to_payload() for item in job.items],
+            }
+
     def download(self, job_id: str, item_index: int) -> tuple[Path, str]:
         """返回可下载媒体项的本地文件和下载名。"""
         job = self._current_job(job_id)
@@ -630,50 +793,20 @@ class ParserWebController:
             return None
         return path, entry.mime
 
-    async def _parse_job(
-        self,
-        job: ParseJob,
-        text: str,
-        platform: str | None = None,
-        *,
-        candidate: Post | None = None,
-    ) -> None:
-        """解析链接、序列化内容并依次下载媒体，直到任务成功或失败。"""
-        items_by_source: dict[MediaSource, list[WebItem]] = {}
-        sticker_indexes: dict[MediaSource, int] = {}
+    def _serialize_comments(
+        self, job: ParseJob, comments: Iterable[Comment]
+    ) -> list[dict[str, Any]]:
+        """把评论和楼中楼转成页面结构，并登记评论媒体。"""
         now = time()
-
-        def add_item(item: WebItem, source: MediaSource | None = None) -> int:
-            index = len(job.items)
-            job.items.append(item)
-            if source is not None:
-                if (asset := job.assets.get(source)) is None:
-                    asset = job.assets[source] = WebAsset(source)
-                item.asset = asset
-                items_by_source.setdefault(source, []).append(item)
-            return index
-
-        def add_image(image: ImageContent | MediaSource | None) -> int | None:
-            if isinstance(image, ImageContent):
-                return add_item(WebItem.from_content(image), image.source)
-            return add_item(WebItem("image"), image) if image is not None else None
-
-        def add_content_media(content: MediaContent) -> int:
-            cover = None
-            if isinstance(content, (VideoContent, AudioContent)):
-                cover = add_image(content.cover)
-            elif isinstance(content, LivePhotoContent):
-                cover = add_image(content.preview)
-            return add_item(WebItem.from_content(content, cover=cover), content.source)
 
         def serialize_comment(comment: Comment) -> dict[str, Any]:
             contents = []
             for part in iter_content_items(comment.contents):
                 if isinstance(part, StickerContent):
                     source = part.source
-                    if (sticker := sticker_indexes.get(source)) is None:
-                        sticker = add_item(WebItem("image"), source)
-                        sticker_indexes[source] = sticker
+                    if (sticker := job.sticker_indexes.get(source)) is None:
+                        sticker = job.add_item(WebItem("image"), source)
+                        job.sticker_indexes[source] = sticker
                     contents.append(
                         {
                             "text": part.alt,
@@ -684,7 +817,7 @@ class ParserWebController:
                 elif isinstance(part, TextContent):
                     contents.append({"text": part.text})
                 elif isinstance(part, MediaContent):
-                    contents.append({"media": add_content_media(part)})
+                    contents.append({"media": job.add_content_media(part)})
             return {
                 "author": comment.author,
                 "timestamp": comment.timestamp,
@@ -692,7 +825,7 @@ class ParserWebController:
                     comment.timestamp, self.config.timezone, now=now
                 ),
                 "like_count": comment.like_count,
-                "avatar": add_image(comment.avatar),
+                "avatar": job.add_image(comment.avatar),
                 "contents": contents,
                 "replies": [],
                 "reply_count": comment.reply_count,
@@ -703,7 +836,29 @@ class ParserWebController:
                 "reply_name": comment.reply_name,
                 "pinned": comment.pinned,
                 "author_liked": comment.author_liked,
+                "author_replied": comment.author_replied,
             }
+
+        return [
+            {
+                **serialize_comment(comment),
+                "replies": [serialize_comment(reply) for reply in comment.replies],
+            }
+            for comment in comments
+        ]
+
+    async def _parse_job(
+        self,
+        job: ParseJob,
+        text: str,
+        platform: str | None = None,
+        *,
+        candidate: Post | None = None,
+    ) -> None:
+        """解析链接、序列化内容并依次下载媒体，直到任务成功或失败。"""
+        add_item = job.add_item
+        add_image = job.add_image
+        add_content_media = job.add_content_media
 
         def serialize_preview(post: Post, *, include_reference: bool = True) -> dict[str, Any]:
             author = None
@@ -778,6 +933,22 @@ class ParserWebController:
             if cover_index is None:
                 cover_index = add_image(post.cover)
 
+            comment_cursor = None
+            comment_state = None
+            thread = post.comment_thread
+            if thread is not None and thread.state == "preview_only":
+                comment_state = "commentPreviewOnly"
+            elif thread is not None and thread.state in ("more", "retry_first"):
+                comment_cursor = uuid4().hex
+                position = thread.next_position
+                feed = CommentFeed(post.platform.name, thread, position=position)
+                if position is not None:
+                    feed.positions.add(position)
+                feed.seen.update(
+                    comment.source_id for comment in post.comments if comment.source_id
+                )
+                job.comment_cursors[comment_cursor] = feed
+
             return {
                 "platform": asdict(post.platform),
                 "source_id": post.source_id,
@@ -789,16 +960,11 @@ class ParserWebController:
                 "url": post.url,
                 "cover": cover_index,
                 "items": indexes,
-                "comments": [
-                    {
-                        **serialize_comment(comment),
-                        "replies": [
-                            serialize_comment(reply) for reply in comment.replies
-                        ],
-                    }
-                    for comment in post.comments
-                ],
+                "comments": self._serialize_comments(job, post.comments),
+                "comment_cursor": comment_cursor,
+                "comment_state": comment_state,
                 "comment_count": post.comment_count,
+                "comment_preview_limit": max(0, self.config.collection.max_comments),
                 "view_count": post.view_count,
                 "like_count": post.like_count,
                 "favorite_count": post.favorite_count,
@@ -815,38 +981,12 @@ class ParserWebController:
                 else:
                     post = await self.service.parse_search_result(candidate)
                 job.result = serialize_preview(post)
-                if job.assets:
+                sources = tuple(job.assets)
+                if sources:
                     job.status = "media"
-                    async with aclosing(
-                        self.service.load_media(sources=job.assets)
-                    ) as updates:
-                        async for update in updates:
-                            if update.error is not None and not isinstance(
-                                update.error, DownloadLimitException
-                            ):
-                                cause = update.error.__cause__ or update.error
-                                self.logger.warning(
-                                    f"Parser WebUI could not load "
-                                    f"{post.platform.name} media "
-                                    f"({type(cause).__name__})"
-                                )
-                            asset = job.assets[update.source]
-                            if update.path is not None:
-                                await self._publish_asset(
-                                    asset,
-                                    items_by_source[update.source],
-                                    update.path,
-                                    update.size_bytes,
-                                )
-                            else:
-                                asset.status = "failed"
-                                asset.error = (
-                                    "limit"
-                                    if isinstance(
-                                        update.error, DownloadLimitException
-                                    )
-                                    else "mediaUnavailable"
-                                )
+                    await self._load_job_assets(
+                        job, sources, platform=post.platform.name
+                    )
                 job.status = "done"
         except UnsupportedLinkError:
             job.error = "unsupported"
@@ -876,6 +1016,45 @@ class ParserWebController:
             if job.error:
                 job.status = "done" if job.result else "failed"
             job.expires = monotonic() + self.config.result_ttl
+
+    async def _load_job_assets(
+        self,
+        job: ParseJob,
+        sources: tuple[MediaSource, ...],
+        *,
+        platform: str,
+        timeout: float | None = None,
+    ) -> None:
+        """下载新增媒体文件并登记预览。"""
+        if not sources:
+            return
+        async with aclosing(
+            self.service.load_media(sources=sources, timeout=timeout)
+        ) as updates:
+            async for update in updates:
+                if update.error is not None and not isinstance(
+                    update.error, DownloadLimitException
+                ):
+                    cause = update.error.__cause__ or update.error
+                    self.logger.warning(
+                        f"Parser WebUI could not load {platform} media "
+                        f"({type(cause).__name__})"
+                    )
+                asset = job.assets[update.source]
+                if update.path is not None:
+                    await self._publish_asset(
+                        asset,
+                        job.items_by_source[update.source],
+                        update.path,
+                        update.size_bytes,
+                    )
+                else:
+                    asset.status = "failed"
+                    asset.error = (
+                        "limit"
+                        if isinstance(update.error, DownloadLimitException)
+                        else "mediaUnavailable"
+                    )
 
     async def _preview_mime(
         self, kind: str, source: MediaSource, path: Path

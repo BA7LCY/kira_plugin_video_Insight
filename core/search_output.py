@@ -21,6 +21,9 @@ SEARCH_UNTRUSTED_PREFIX = (
     "未发送时不要声称已经发送。"
     "搜索结果可在后续对话中继续引用；"
     "若后续上下文已看不到候选链接，可按候选编号调用 parse_link(candidate_index=编号)。"
+    "本页候选编号只对本次搜索结果有效；用户要求翻页时，使用 search_media 的 page 参数"
+    "并带上同一平台的 platform，页码从 1 开始；不要自行连续翻页，"
+    "也不要把其他页的候选当作本页。"
     "但不要用记忆工具保存或写入长期记忆（如 memory_add）。"
     "本次只进行了搜索，不自动解析、下载、理解或发送媒体；"
     "用户明确选定后，应使用对应链接或候选编号调用 parse_link。\n"
@@ -108,6 +111,7 @@ def format_search_tool_result(
     *,
     keyword: str,
     platform: str = "",
+    page: int = 1,
     attempted_platforms: Sequence[str] = (),
     platform_names: Mapping[str, str] | None = None,
     card_status: str = "not_sent",
@@ -115,8 +119,8 @@ def format_search_tool_result(
 ) -> str:
     """生成一次搜索的工具回执文本。
 
-    文字候选和编号图必须使用同一个 results 快照；card_status 只表示候选图
-    是否已用当前会话发送，不影响候选本身。
+    文字候选和编号图必须使用同一个 results 快照；page 表示本次搜索页；
+    card_status 只表示候选图是否已用当前会话发送，不影响候选本身。
     """
     if card_status == "sent":
         status = "sent"
@@ -135,6 +139,7 @@ def format_search_tool_result(
         "keyword": _clean_text(keyword, _MAX_KEYWORD_CHARS),
         "platform": (_label_for(platform, platform_names) if platform else "未指定"),
         "platform_code": platform,
+        "page": page,
         "attempted_platforms": [
             _label_for(name, platform_names) for name in attempted_platforms
         ],
