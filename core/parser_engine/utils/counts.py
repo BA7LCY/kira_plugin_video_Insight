@@ -1,19 +1,31 @@
 """Normalize and format counts reported by platforms."""
 
+_COUNT_UNITS = ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "k"))
+
 
 def format_compact_count(count: int | None) -> str | None:
-    """Display counts from ten thousand in units of ten thousand.
+    """Display counts from one thousand in compact k/M/B units.
 
     Args:
         count: The available numeric count.
 
     Returns:
-        The count rounded to one decimal with a ``w`` suffix, or None below the threshold.
+        The count rounded to one decimal with a ``k``, ``M`` or ``B`` suffix,
+        or None below the threshold.
     """
-    if count is None or count < 10_000:
+    # 本插件本地差异：上游按 10,000 起用 w，这里改为通用的 k/M/B，1,000 起显示。
+    if count is None or count < 1_000:
         return None
-    whole, fraction = divmod((count + 500) // 1_000, 10)
-    return f"{whole}.{fraction}w"
+    for index, (scale, suffix) in enumerate(_COUNT_UNITS):
+        if count < scale:
+            continue
+        tenths = (count + scale // 20) // (scale // 10)
+        if tenths >= 10_000 and index > 0:
+            scale, suffix = _COUNT_UNITS[index - 1]
+            tenths = (count + scale // 20) // (scale // 10)
+        whole, fraction = divmod(tenths, 10)
+        return f"{whole}.{fraction}{suffix}"
+    return None
 
 
 def interaction_count_labels(value: object) -> dict[str, str]:

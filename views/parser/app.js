@@ -103,9 +103,21 @@ function updateStatus(key, error = false) {
 }
 
 function formatCompactCount(count) {
-  if (!Number.isInteger(count) || count < 10_000) return null;
-  const tenths = Math.round(count / 1_000);
-  return `${Math.floor(tenths / 10)}.${tenths % 10}w`;
+  if (!Number.isInteger(count) || count < 1_000) return null;
+  const units = [
+    [1_000_000_000, "B"],
+    [1_000_000, "M"],
+    [1_000, "k"],
+  ];
+  let index = units.findIndex(([unitScale]) => count >= unitScale);
+  let [scale, suffix] = units[index];
+  let tenths = Math.floor((count + scale / 20) / (scale / 10));
+  if (tenths >= 10_000 && index > 0) {
+    index -= 1;
+    [scale, suffix] = units[index];
+    tenths = Math.floor((count + scale / 20) / (scale / 10));
+  }
+  return `${Math.floor(tenths / 10)}.${tenths % 10}${suffix}`;
 }
 
 function notify(key) {

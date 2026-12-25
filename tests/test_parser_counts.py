@@ -20,11 +20,18 @@ from video_insight_plugin.core.parser_engine.utils.counts import format_compact_
     [
         (None, None),
         (0, None),
-        (9999, None),
-        (10000, "1.0w"),
-        (10500, "1.1w"),
-        (12345, "1.2w"),
-        (45678, "4.6w"),
+        (999, None),
+        (1_000, "1.0k"),
+        (1_050, "1.1k"),
+        (12_345, "12.3k"),
+        (45_678, "45.7k"),
+        (999_949, "999.9k"),
+        (999_950, "1.0M"),
+        (1_000_000, "1.0M"),
+        (1_234_567, "1.2M"),
+        (999_949_999, "999.9M"),
+        (999_950_000, "1.0B"),
+        (1_234_567_890, "1.2B"),
     ],
 )
 def test_format_compact_count_rounds_to_one_decimal(count, expected):
@@ -40,5 +47,5 @@ def test_search_renderer_text_uses_compact_counts():
         like_count=2300,
     )
     text = SearchCandidateRenderer.render_text({1: post})
-    assert "1.2w 次播放 · 2,300 个赞" in text
+    assert "12.0k 次播放 · 2.3k 个赞" in text
     assert "次播放" in text and "个赞" in text
