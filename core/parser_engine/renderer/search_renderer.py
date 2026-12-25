@@ -156,7 +156,7 @@ class SearchCandidateRenderer:
                 elif compact := format_compact_count(count):
                     stats[field] = compact
                 else:
-                    stats[field] = str(count)
+                    stats[field] = f"{count:,}"
             cards.append(
                 {
                     "number": number,

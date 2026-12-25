@@ -103,7 +103,7 @@ function updateStatus(key, error = false) {
 }
 
 function formatCompactCount(count) {
-  if (!Number.isInteger(count) || count < 1_000) return null;
+  if (!Number.isInteger(count) || count < 100_000) return null;
   const units = [
     [1_000_000_000, "B"],
     [1_000_000, "M"],
@@ -521,8 +521,8 @@ function renderResult(data, fallbackUrl = "") {
   ]) {
     const count = data[field];
     const value = formatCompactCount(count)
-      ?? data.approximate_counts?.[field]
-      ?? (Number.isInteger(count) ? count.toLocaleString(locale) : null);
+      ?? (Number.isInteger(count) ? count.toLocaleString(locale) : data.approximate_counts?.[field])
+      ?? null;
     hasCount ||= value !== null;
     const isView = field === "view_count";
     const metric = makeElement("span", isView ? "post-interaction post-views" : "post-interaction");
@@ -804,10 +804,6 @@ async function loadSearchPage(search, page) {
 }
 
 function appendSearchResults(items, start, textOnly) {
-  const compactCount = new Intl.NumberFormat(locale, {
-    notation: "compact",
-    maximumFractionDigits: 1,
-  });
   platformSearchResults.classList.toggle("text-results", textOnly);
   for (const [index, item] of items.entries()) {
     const button = makeElement("button", "search-result");
@@ -864,7 +860,7 @@ function appendSearchResults(items, start, textOnly) {
           for (const [value, label, icon] of counts) {
             const metric = makeElement("span", "search-cover-count");
             setIcon(metric, icon);
-            metric.append(formatCompactCount(value) ?? compactCount.format(value));
+            metric.append(formatCompactCount(value) ?? value.toLocaleString(locale));
             metric.title = `${value.toLocaleString(locale)} ${t(label)}`;
             metrics.append(metric);
           }

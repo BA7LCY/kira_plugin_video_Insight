@@ -4,7 +4,7 @@ _COUNT_UNITS = ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "k"))
 
 
 def format_compact_count(count: int | None) -> str | None:
-    """Display counts from one thousand in compact k/M/B units.
+    """Display counts from one hundred thousand in compact k/M/B units.
 
     Args:
         count: The available numeric count.
@@ -13,8 +13,9 @@ def format_compact_count(count: int | None) -> str | None:
         The count rounded to one decimal with a ``k``, ``M`` or ``B`` suffix,
         or None below the threshold.
     """
-    # 本插件本地差异：上游按 10,000 起用 w，这里改为通用的 k/M/B，1,000 起显示。
-    if count is None or count < 1_000:
+    # 本插件本地差异：上游按 10,000 起用 w，这里改为通用的 k/M/B，100,000 起显示；
+    # 10 万以下由调用方显示原始数字或来源的近似计数。
+    if count is None or count < 100_000:
         return None
     for index, (scale, suffix) in enumerate(_COUNT_UNITS):
         if count < scale:

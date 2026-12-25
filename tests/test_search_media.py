@@ -1306,9 +1306,9 @@ def test_search_renderer_renders_numbered_grid_with_placeholders_and_previews(
 
         (document,) = documents
         assert document.count("3:21") == len(results)
-        assert document.count("12.0k") == len(results)
-        assert document.count("2.3k") == len(results)
-        assert "12.0k 次播放 · 2.3k 个赞" in SearchCandidateRenderer.render_text(
+        assert document.count("12,000") == len(results)
+        assert document.count("2,300") == len(results)
+        assert "12,000 次播放 · 2,300 个赞" in SearchCandidateRenderer.render_text(
             {1: results[0]}
         )
         # 每张卡有播放和点赞两个图标，另有封面占位一个 SVG。

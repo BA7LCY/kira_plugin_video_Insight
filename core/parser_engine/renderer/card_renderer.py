@@ -584,7 +584,10 @@ class PostCardRenderer:
                     field,
                     None
                     if count == 0
-                    else format_compact_count(count) or labels.get(field, count),
+                    else (
+                        format_compact_count(count)
+                        or (f"{count:,}" if count is not None else labels.get(field))
+                    ),
                 )
                 for field, count in counts
             ]
