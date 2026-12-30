@@ -412,6 +412,83 @@ def test_search_media_returns_numbered_candidates_and_sends_card(
     asyncio.run(scenario())
 
 
+def test_search_media_explicit_video_skips_card_and_keeps_candidate_lookup(
+    tmp_path, ffmpeg_tools, monkeypatch
+):
+    async def scenario():
+        adapter = FakeAdapter()
+        results = [_result(1), _result(2)]
+        parser = FakeSearchParser(results=results)
+        async with _running(
+            tmp_path, ffmpeg_tools, parser, FakeHTTP(), adapter=adapter
+        ) as (plugin, ctx):
+            event = make_batch_event(adapter)
+
+            invalid = await plugin._tool_search_media(
+                event, keyword="猫咪", send_media=["audio"]
+            )
+            assert '目前只支持 ["video"]' in invalid
+            assert parser.search_calls == []
+
+            output = await plugin._tool_search_media(
+                event, keyword="猫咪", send_media=["video"]
+            )
+            payload = _unwrap(output)
+            assert payload["candidate_image"] == "not_sent"
+            assert "按要求跳过候选图卡" in payload["candidate_image_note"]
+            assert [item["url"] for item in payload["candidates"]] == [
+                result.url for result in results
+            ]
+            assert parser.thumbnail_calls == []
+            assert ctx.sent == []
+
+            lookup = plugin._search_candidates.lookup(
+                plugin._dedupe_session_key(event), 2
+            )
+            assert lookup.url == results[1].url
+
+            captured = {}
+
+            async def capture_submit(
+                submit_event,
+                text,
+                platform,
+                kinds,
+                *,
+                understand=False,
+                question="",
+            ):
+                captured.update(
+                    {
+                        "event": submit_event,
+                        "text": text,
+                        "platform": platform,
+                        "kinds": list(kinds),
+                        "understand": understand,
+                        "question": question,
+                    }
+                )
+                return "已受理（测试）"
+
+            monkeypatch.setattr(plugin, "_submit_parse_link_send", capture_submit)
+            result = await plugin._tool_parse_link(
+                event, candidate_index=2, send_media=["video"]
+            )
+            assert result == "已受理（测试）"
+            assert captured == {
+                "event": event,
+                "text": results[1].url,
+                "platform": "",
+                "kinds": ["video"],
+                "understand": False,
+                "question": "",
+            }
+            assert parser.thumbnail_calls == []
+            assert ctx.sent == []
+
+    asyncio.run(scenario())
+
+
 def test_search_media_reuses_same_batch_card_and_keeps_cache_for_new_batches(
     tmp_path, ffmpeg_tools
 ):
