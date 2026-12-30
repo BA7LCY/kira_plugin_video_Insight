@@ -6,7 +6,6 @@ from .content import (
     FileContent,
     GalleryContent,
     ImageContent,
-    LinkContent,
     LivePhotoContent,
     LiveRoomContent,
     MarkdownContent,
@@ -17,6 +16,7 @@ from .content import (
     StickerContent,
     SubtitleTrack,
     TextContent,
+    Translation,
     VideoChapter,
     VideoContent,
 )
@@ -42,7 +42,6 @@ __all__ = [
     "FileContent",
     "GalleryContent",
     "ImageContent",
-    "LinkContent",
     "LiveRoomContent",
     "LivePhotoContent",
     "LoginEvent",
@@ -59,6 +58,7 @@ __all__ = [
     "TextContent",
     "StickerContent",
     "SubtitleTrack",
+    "Translation",
     "VideoChapter",
     "VideoContent",
 ]

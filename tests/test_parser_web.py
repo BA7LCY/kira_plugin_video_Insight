@@ -35,7 +35,7 @@ from video_insight_plugin.core.parser_engine.models import (
     FileContent,
     GalleryContent,
     ImageContent,
-    LinkContent,
+    MarkdownContent,
     MarkdownContent,
     LivePhotoContent,
     LoginEvent,
@@ -278,7 +278,7 @@ def test_platforms_list_enabled_and_management_catalog(tmp_path):
 
     everything = controller.platforms(include_disabled=True)
     assert [item["name"] for item in everything] == list(PLATFORM_DEFAULTS)
-    assert len(everything) == 38
+    assert len(everything) == 40
     by_name = {item["name"]: item for item in everything}
     assert {"shipinhao", "wechat_article"} <= set(by_name)
     assert by_name["bilibili"]["enabled"] is True
@@ -730,7 +730,6 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
         image = _source(origins, "photo.imgx")
         video = _source(origins, "clip.mp4")
         cover = _source(origins, "cover.jpg")
-        preview = _source(origins, "preview.webp")
         audio = _source(origins, "voice.mp3")
         comment_avatar = _source(origins, "comment-avatar.jpg")
         comment_picture = _source(origins, "comment-picture.png")
@@ -741,7 +740,6 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
             image.origin: _update(config, image, "photo.imgx", PNG_BYTES),
             video.origin: _update(config, video, "clip.mp4", VIDEO_BYTES),
             cover.origin: _update(config, cover, "cover.jpg", PNG_BYTES),
-            preview.origin: _update(config, preview, "preview.webp", PNG_BYTES),
             audio.origin: _update(config, audio, "voice.mp3", AUDIO_BYTES),
             comment_avatar.origin: _update(
                 config, comment_avatar, "comment-avatar.png", PNG_BYTES
@@ -818,12 +816,7 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
                     description="音频简介",
                     transcript="转录文本",
                 ),
-                LinkContent(
-                    url="https://example.com",
-                    title="链接",
-                    description="链接说明",
-                    preview=preview,
-                ),
+                MarkdownContent("[链接](https://example.com)"),
                 PostReferenceContent(post=repost, relation="repost"),
             ],
             comments=[comment],
@@ -856,13 +849,12 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
             video.origin,
             cover.origin,
             audio.origin,
-            preview.origin,
             comment_avatar.origin,
             comment_picture.origin,
             sticker.origin,
         }
         assert service.media_timeouts == [None]
-        assert len(media) == 13
+        assert len(media) == 12
         assert [item["kind"] for item in media] == [
             "image",
             "text",
@@ -870,15 +862,14 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
             "image",
             "video",
             "audio",
-            "image",
-            "link",
+            "markdown",
             "text",
             "post_reference",
             "image",
             "image",
             "image",
         ]
-        assert serialized["items"] == [1, 2, 4, 5, 7, 9]
+        assert serialized["items"] == [1, 2, 4, 5, 6, 8]
 
         assert set(serialized) == {
             "platform",
@@ -935,7 +926,7 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
             "image",
             "video",
             "audio",
-            "link",
+            "markdown",
             "post_reference",
         ]
         text_item = media[item_indexes[0]]
@@ -976,17 +967,11 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
         assert audio_item["name"] == "voice.mp3"
         assert audio_item["preview_status"] == "ready"
 
-        link_item = media[item_indexes[4]]
-        assert link_item["title"] == "链接"
-        assert link_item["link_url"] == "https://example.com"
-        assert link_item["description"] == "链接说明"
-        assert link_item["status"] == "ready"
-        assert link_item["preview_status"] == "unavailable"
-        link_preview = media[link_item["cover"]]
-        assert link_preview["kind"] == "image"
-        assert link_preview["name"] == "preview.webp"
-        assert link_preview["status"] == "ready"
-        assert link_preview["preview_status"] == "ready"
+        markdown_item = media[item_indexes[4]]
+        assert markdown_item["kind"] == "markdown"
+        assert markdown_item["text"] == "[链接](https://example.com)"
+        assert markdown_item["status"] == "ready"
+        assert markdown_item["preview_status"] == "unavailable"
 
         author_avatar = media[serialized["author"]["avatar"]]
         assert author_avatar["kind"] == "image"
@@ -1016,7 +1001,7 @@ def test_parse_job_serializes_contents_comments_reposts_and_media(tmp_path):
         assert media[sticker_content["media"]]["kind"] == "image"
         assert media[sticker_content["media"]]["status"] == "ready"
         picture_content = comment_payload["contents"][2]
-        assert picture_content["media"] == 11
+        assert picture_content["media"] == 10
         assert media[picture_content["media"]]["kind"] == "image"
         assert media[picture_content["media"]]["status"] == "ready"
         assert comment_payload["replies"][0]["author"] == "回复者"

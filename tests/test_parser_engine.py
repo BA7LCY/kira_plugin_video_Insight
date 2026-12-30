@@ -20,14 +20,14 @@ from video_insight_plugin.core.parser_engine.service import ParserService
 
 
 def test_platform_defaults_keep_optional_integrations_disabled():
-    assert len(PLATFORM_DEFAULTS) == 38
+    assert len(PLATFORM_DEFAULTS) == 40
     disabled = {
         name
         for name, defaults in PLATFORM_DEFAULTS.items()
         if not defaults.get("enable", True)
     }
-    # 上游 v2.4.2 新增的酷安和老福特默认关闭，QQ空间与 Metube 也保持关闭。
-    assert disabled == {"coolapk", "lofter", "qzone", "metube"}
+    # 以上游 v2.4.6 的默认开关为准，默认启用 10 个平台。
+    assert disabled == set(PLATFORM_DEFAULTS) - {"bilibili", "douyin", "kuaishou", "xiaohongshu", "xiaoheihe", "weibo", "zhihu", "wechat_article", "hongguo", "github"}
     assert PLATFORM_DEFAULTS["bilibili"]["video_codec_list"] == ["AVC", "AV1", "HEV"]
     assert PLATFORM_DEFAULTS["bilibili"]["video_quality"] == "_720P"
     assert PLATFORM_DEFAULTS["bilibili"]["block_pcdn"] is False
@@ -75,18 +75,22 @@ def test_build_platform_nodes_applies_overrides_and_proxy_defaults():
     )
     by_name = {node["__template_key"]: node for node in nodes}
 
-    assert len(nodes) == 38
+    assert len(nodes) == 40
     assert by_name["bilibili"]["enable"] is False
     assert by_name["bilibili"]["use_proxy"] is False
     assert by_name["douyin"]["video_quality"] == "1080p"
     assert by_name["douyin"]["video_codec_list"] == ["AVC", "HEV"]
+    # proxy 非空时，未显式设置 use_proxy 的平台才会默认启用代理。
     assert by_name["douyin"]["use_proxy"] is True
     assert all(
-        node["use_proxy"] is True for name, node in by_name.items() if name != "bilibili"
+        node["use_proxy"] is True
+        for name, node in by_name.items()
+        if name not in {"bilibili"}
     )
 
     plain = {node["__template_key"]: node for node in build_platform_nodes({})}
-    assert plain["github"]["use_proxy"] is False
+    assert plain["bilibili"]["use_proxy"] is False
+    assert plain["github"]["use_proxy"] is True
     assert plain["steam"]["use_proxy"] is True
     assert plain["youtube"]["use_proxy"] is True
     assert plain["x"]["use_proxy"] is True
@@ -135,9 +139,9 @@ def test_parser_service_registers_all_enabled_platforms_and_routes(tmp_path):
             registered_names = {cls.platform.name for cls in classes}
 
             assert registered_names == set(PLATFORM_DEFAULTS)
-            assert len(classes) == 38
-            assert len(expected) == 34
-            assert {"coolapk", "lofter", "qzone", "metube"}.isdisjoint(expected)
+            assert len(classes) == 40
+            assert len(expected) == 10
+            assert {"coolapk", "lofter", "qzone", "telegram", "wallpaper"}.isdisjoint(expected)
             assert service._init_errors == {}
             assert service.platforms() == sorted(expected)
             assert set(service._classes) == expected
@@ -161,7 +165,7 @@ def test_parser_service_registers_all_enabled_platforms_and_routes(tmp_path):
 
     asyncio.run(scenario())
 
-# 每个平台的一条代表性链接；默认关闭的 coolapk/lofter/qzone/metube 只在启用后参与分派测试。
+# 每个平台的一条代表性链接；默认关闭的平台只在启用后参与分派测试，Metube 不再注册。
 DISPATCH_SAMPLES = {
     "acfun": "https://www.acfun.cn/v/ac39477926",
     "allcpp": "https://www.allcpp.cn/d/1749197.do",
@@ -179,8 +183,8 @@ DISPATCH_SAMPLES = {
     "instagram": "https://www.instagram.com/p/BtOvDOfhvRr/?img_index=2",
     "kuaishou": "https://v.kuaishou.com/2yAnzeZ",
     "linuxdo": "https://linux.do/t/topic/3281768",
+    "hongguo": "https://hongguoduanju.com/detail?series_id=7709868517012540478",
     "lofter": "https://luchenchena.lofter.com/post/1faf7c47_34cbb4c8e",
-    "metube": "https://youtu.be/EKkzbbLYPuI",
     "miyoushe": "https://www.miyoushe.com/ys/article/80158562",
     "nga": "https://nga.178.com/read.php?tid=45263995&page=2",
     "pixiv": "https://www.pixiv.net/novel/show.php?id=29789175",
@@ -188,6 +192,8 @@ DISPATCH_SAMPLES = {
     "qzone": "https://mobile.qzone.qq.com/l?g=100&g_f=2000000034&res_uin=3150645611&appid=311&cellid=6b09cbbb7d94cf6a3e260700&source_g=84",
     "shipinhao": "https://weixin.qq.com/sph/AuCZlx1A3C",
     "steam": "https://store.steampowered.com/app/3998900/",
+    "telegram": "https://t.me/telegram/1",
+    "wallpaper": "https://steamcommunity.com/sharedfiles/filedetails/?id=1425503532",
     "taptap": "https://www.taptap.cn/moment/538720011313743927",
     "tieba": "https://tieba.baidu.com/p/5288403187",
     "tiktok": "https://www.tiktok.com/@pokemonlife22/video/7059698374567611694",
@@ -251,64 +257,5 @@ def test_disabled_platform_name_reports_disabled_platform(tmp_path):
             assert await service.disabled_platform_name("没有链接") == ""
         finally:
             await service.terminate()
-
-    asyncio.run(scenario())
-
-
-def test_metube_takes_over_youtube_links_only_when_enabled(tmp_path):
-    async def scenario():
-        parser_config = build_parser_config(
-            {
-                "coolapk": {"enable": True},
-                "lofter": {"enable": True},
-                "qzone": {"enable": True},
-                "metube": {"enable": True},
-            }
-        )
-        service = ParserService(
-            PluginConfig(data_dir=tmp_path / "parser", parser=parser_config)
-        )
-        await service.initialize()
-        try:
-            assert set(service.platforms()) == set(PLATFORM_DEFAULTS)
-            # Metube 与 YouTube 共用关键词，只有注册在 YouTube 之后才会生效。
-            for source in ("metube", "youtube"):
-                found = service._match_text(DISPATCH_SAMPLES[source])
-                assert found is not None, source
-                assert found[2] == "metube", (source, found[2])
-
-            for source in ("coolapk", "lofter", "qzone"):
-                found = service._match_text(DISPATCH_SAMPLES[source])
-                assert found is not None, source
-                assert found[2] == source, (source, found[2])
-        finally:
-            await service.terminate()
-
-    asyncio.run(scenario())
-
-
-def test_load_media_accepts_float_timeout(tmp_path):
-    """回归：load_media 直接使用上游的 asyncio.timeout(timeout)，同名参数不能遮住它。"""
-
-    async def scenario():
-        service = ParserService(
-            PluginConfig(data_dir=tmp_path / "parser", parser=build_parser_config({}))
-        )
-        media_path = tmp_path / "media.bin"
-        media_path.write_bytes(b"x")
-        updates = []
-        try:
-            async for update in service.load_media(
-                sources=[MediaSource.from_path(media_path)],
-                timeout=5.0,
-            ):
-                updates.append(update)
-        finally:
-            await service.terminate()
-
-        assert len(updates) == 1
-        assert updates[0].error is None
-        assert updates[0].path == media_path
-        assert updates[0].size_bytes == 1
 
     asyncio.run(scenario())

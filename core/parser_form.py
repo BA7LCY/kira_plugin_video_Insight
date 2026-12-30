@@ -77,19 +77,6 @@ _DOUYIN_VIDEO_QUALITIES = ("auto", "720", "1080")
 _WECHAT_VIDEO_QUALITIES = ("270", "480", "720", "1080")
 _AVC_HEV_CODECS = ("AVC", "HEV")
 _AVC_AV1_HEV_CODECS = ("AVC", "AV1", "HEV")
-_METUBE_VIDEO_QUALITIES = (
-    "best",
-    "worst",
-    "2160",
-    "1440",
-    "1080",
-    "720",
-    "480",
-    "360",
-    "240",
-)
-_METUBE_VIDEO_CODECS = ("auto", "h264", "h265", "av1", "vp9")
-_METUBE_VIDEO_FORMATS = ("mp4", "any", "ios")
 
 # 只有解析器实际读取、会影响 parse_link 结果或下载的字段才放到这里。
 PLATFORM_FIELD_SPECS: dict[str, tuple[FieldSpec, ...]] = {
@@ -121,23 +108,16 @@ PLATFORM_FIELD_SPECS: dict[str, tuple[FieldSpec, ...]] = {
             "video_quality", "清晰度上限", "choice", options=_WECHAT_VIDEO_QUALITIES
         ),
     ),
-    "metube": (
-        FieldSpec("metube_url", "MeTube 服务地址", "text"),
-        FieldSpec(
-            "video_quality", "清晰度上限", "choice", options=_METUBE_VIDEO_QUALITIES
-        ),
-        FieldSpec("video_codec", "目标编码", "choice", options=_METUBE_VIDEO_CODECS),
-        FieldSpec(
-            "video_format", "目标文件格式", "choice", options=_METUBE_VIDEO_FORMATS
-        ),
-        FieldSpec(
-            "wait_timeout",
-            "最长等待秒数",
-            "integer",
-            minimum=60,
-            maximum=3600,
-        ),
-        FieldSpec("delete_after_fetch", "取回后删除 MeTube 记录", "switch"),
+    "telegram": (
+        FieldSpec("allow_private", "允许解析私密群组和频道", "switch"),
+        FieldSpec("respect_single_param", "按 ?single 只取一条", "switch"),
+        FieldSpec("api_id", "Telegram API ID", "text"),
+        FieldSpec("api_hash", "Telegram API Hash", "text"),
+    ),
+    "wallpaper": (
+        FieldSpec("steam_api_key", "Steam Web API Key", "text"),
+        FieldSpec("download_source", "下载壁纸本体", "switch"),
+        FieldSpec("unpack_scene", "解包 Scene 场景壁纸", "switch"),
     ),
     "tiktok": (
         FieldSpec("video_codec_list", "优先视频编码", "multi", options=_AVC_HEV_CODECS),
@@ -279,17 +259,6 @@ def _read_field_value(
             errors.append(f"{context}必须是文本；当前值无法识别。")
             return default
         value = raw.strip()
-        if spec.key == "metube_url":
-            parsed_url = urlsplit(value)
-            if (
-                parsed_url.scheme.lower() not in ("http", "https")
-                or not parsed_url.netloc
-            ):
-                errors.append(
-                    f"{context}必须是以 http:// 或 https:// 开头并包含主机名的地址，"
-                    "例如 http://127.0.0.1:8081；当前值无法使用。"
-                )
-                return default
         return value
 
     errors.append(f"{context}的类型不受支持，已使用默认值。")

@@ -324,9 +324,35 @@ def test_loads_through_real_plugin_manager(tmp_path, isolated_registry):
             assert "platform_settings" not in saved["section_parser"]
             assert saved["section_parser"]["disabled_platforms"] == [
                 "QQ空间",
+                "微信视频号",
+                "腾讯频道",
+                "微视",
+                "贴吧",
+                "番茄小说",
+                "今日头条",
+                "豆瓣",
+                "A站",
+                "CPP",
+                "Pixiv",
+                "NGA",
+                "TapTap",
                 "酷安",
+                "米游社",
+                "虎扑",
+                "CSDN",
+                "博客园",
                 "老福特",
-                "油管(Metube)",
+                "Linux DO",
+                "Gitee",
+                "GitLab",
+                "TikTok",
+                "Instagram",
+                "X",
+                "油管",
+                "V2EX",
+                "Steam",
+                "Telegram",
+                "Wallpaper",
             ]
             assert saved["section_parser"]["no_proxy_platforms"] == []
             assert saved["section_parser"]["proxy"] == ""
@@ -352,10 +378,8 @@ def test_loads_through_real_plugin_manager(tmp_path, isolated_registry):
                 "AV1",
                 "HEV",
             ]
-            assert (
-                saved["parser_platform_metube"]["metube_url"]
-                == "http://127.0.0.1:8081"
-            )
+            assert saved["parser_platform_telegram"]["api_id"] == ""
+            assert saved["parser_platform_wallpaper"]["unpack_scene"] is True
             assert saved["parser_platform_douyin"]["video_quality"] == "auto"
             assert saved["parser_platform_wechat_article"]["video_quality"] == "720"
             assert saved["section_media"]["max_size_mb"] == 13.0

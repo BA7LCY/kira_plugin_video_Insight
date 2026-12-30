@@ -32,7 +32,7 @@ def _base_settings():
             "video_quality": "_720P",
         },
         "qzone": {"enable": False, "cookies": ""},
-        "metube": {"enable": False},
+        "telegram": {"enable": False},
         "douyin": {"enable": True, "video_quality": "auto"},
         "github": {"enable": True},
     }
@@ -65,7 +65,7 @@ def test_store_persists_enabled_flags_and_cookies(tmp_path):
     assert merged["douyin"]["enable"] is False
     assert merged["bilibili"]["cookies"] == "SESSDATA=abc"
     assert merged["bilibili"]["video_quality"] == "_720P"
-    assert merged["metube"]["enable"] is False
+    assert merged["telegram"]["enable"] is False
     assert merged["github"] == {"enable": True}
 
     assert base["qzone"]["enable"] is False
@@ -107,7 +107,7 @@ def test_store_load_ignores_corrupt_files_and_invalid_entries(tmp_path):
 
     mixed = {
         "version": 1,
-        "enabled": {"qzone": True, "metube": "yes", "unknown": True},
+        "enabled": {"qzone": True, "telegram": "yes", "unknown": True},
         "cookies": {
             "bilibili": "SESSDATA=ok",
             "douyin": "",
@@ -121,7 +121,7 @@ def test_store_load_ignores_corrupt_files_and_invalid_entries(tmp_path):
     assert logger.warning.call_count == 4
     merged = store.apply(base)
     assert merged["qzone"]["enable"] is True
-    assert merged["metube"]["enable"] is False
+    assert merged["telegram"]["enable"] is False
     assert merged["douyin"]["enable"] is True
     assert merged["bilibili"]["cookies"] == "SESSDATA=ok"
     assert merged["github"] == {"enable": True}

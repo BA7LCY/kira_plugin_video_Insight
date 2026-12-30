@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- 同步 astrbot_plugin_parser main 的 a898997（v2.4.6）：解析覆盖 40 个平台（默认启用 10 个），搜索覆盖 26 个（默认启用 3 个）；新增红果、Telegram、Wallpaper Engine 创意工坊解析，小红书和知乎搜索，翻译与图片附件字段仅保留上游配置类型，本插件未启用。Telegram 私密链接需要另装 telethon；QQ 空间和 Metube 的本地兼容说明以当前平台表为准。
+
 ## [1.2.0] - 2026-12-25
 
 同步 astrbot_plugin_parser main 的 0635bee（v2.4.3）。仍只有三个 AI 主动工具，不新增聊天命令、被动解析或自动翻页。

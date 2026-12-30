@@ -207,7 +207,7 @@ def test_schema_has_all_sections_fields_and_hints():
             assert "default" in spec, (section_name, field_name)
             actual_pairs.add((section_name, field_name))
     assert actual_pairs == set(FIELD_ATTRS) | FORM_FIELD_PAIRS
-    assert len(schema) == 15
+    assert len(schema) == 16
     for section_name, section in schema.items():
         for field_name, spec in section["fields"].items():
             if spec["type"] == "multi_select":

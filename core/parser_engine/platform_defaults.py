@@ -1,12 +1,11 @@
 """随解析引擎内置的各平台默认值。
 
-由 astrbot_plugin_parser v2.4.2（commit 74b7265）的 `_conf_schema.json`
+由 astrbot_plugin_parser v2.4.6（commit a898997）的 `_conf_schema.json`
 `parsers_template.templates` 生成（AGPL-3.0），只保留 schema 默认值；界面说明
 和选项列表放在本插件的 `schema.json`。上游模板里没有的值故意不收录。
 
-与上游默认不同，本插件的 Metube 保持关闭：它的链接规则和 YouTube 重叠，
-而且依赖外部 MeTube 服务。QQ空间、酷安和老福特按上游默认关闭。其余平台
-默认启用，让主动调用的 parse_link 开箱即覆盖 30 多个平台。用户在 KiraAI
+与上游 v2.4.6 一致：默认启用 10 个平台，其余 30 个默认关闭。本插件不再注册
+MeTube，避免与 YouTube 的链接规则重叠以及外部服务依赖。用户在 KiraAI
 配置页面通过普通表单开关平台、填写 Cookie 和高级项，由
 `core/parser_form.py` 转成 `build_platform_nodes()` 使用的映射。
 """
@@ -16,202 +15,48 @@ from __future__ import annotations
 from typing import Any
 
 PLATFORM_DEFAULTS: dict[str, dict[str, Any]] = {
-    "bilibili": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": "",
-        "video_codec_list": [
-            "AVC",
-            "AV1",
-            "HEV"
-        ],
-        "video_quality": "_720P",
-        "block_pcdn": False
-    },
-    "douyin": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": "",
-        "video_quality": "auto"
-    },
-    "kuaishou": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "xiaohongshu": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": "",
-        "video_codec_list": [
-            "AVC",
-            "HEV"
-        ]
-    },
-    "xiaoheihe": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": "",
-        "use_original_image": True
-    },
-    "weibo": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "zhihu": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "qzone": {
-        "enable": False,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "shipinhao": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "wechat_article": {
-        "enable": True,
-        "use_proxy": False,
-        "video_quality": "720"
-    },
-    "qqchannel": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "weishi": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "tieba": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "fanqie": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "toutiao": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "douban": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "acfun": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "allcpp": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "pixiv": {
-        "enable": True,
-        "use_proxy": True,
-        "cookies": ""
-    },
-    "nga": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "taptap": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "coolapk": {
-        "enable": False,
-        "use_proxy": False
-    },
-    "miyoushe": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "hupu": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "csdn": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "cnblogs": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "lofter": {
-        "enable": False,
-        "use_proxy": False
-    },
-    "linuxdo": {
-        "enable": True,
-        "use_proxy": False,
-        "cookies": ""
-    },
-    "github": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "gitee": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "gitlab": {
-        "enable": True,
-        "use_proxy": False
-    },
-    "tiktok": {
-        "enable": True,
-        "use_proxy": True,
-        "cookies": "",
-        "video_codec_list": [
-            "AVC",
-            "HEV"
-        ]
-    },
-    "instagram": {
-        "enable": True,
-        "use_proxy": True,
-        "cookies": ""
-    },
-    "x": {
-        "enable": True,
-        "use_proxy": True
-    },
-    "youtube": {
-        "enable": True,
-        "use_proxy": True,
-        "cookies": ""
-    },
-    "metube": {
-        "enable": False,
-        "use_proxy": False,
-        "metube_url": "http://127.0.0.1:8081",
-        "video_quality": "720",
-        "video_codec": "h264",
-        "video_format": "mp4",
-        "wait_timeout": 600,
-        "delete_after_fetch": True
-    },
-    "v2ex": {
-        "enable": True,
-        "use_proxy": True
-    },
-    "steam": {
-        "enable": True,
-        "use_proxy": True
-    }
+    "bilibili": {"enable": True, "use_proxy": False, "cookies": "", "video_codec_list": ["AVC", "AV1", "HEV"], "video_quality": "_720P", "block_pcdn": False},
+    "douyin": {"enable": True, "use_proxy": False, "cookies": "", "video_quality": "auto"},
+    "kuaishou": {"enable": True, "use_proxy": False, "cookies": ""},
+    "xiaohongshu": {"enable": True, "use_proxy": False, "cookies": "", "video_codec_list": ["AVC", "HEV"]},
+    "xiaoheihe": {"enable": True, "use_proxy": False, "cookies": "", "use_original_image": True},
+    "weibo": {"enable": True, "use_proxy": False, "cookies": ""},
+    "zhihu": {"enable": True, "use_proxy": False, "cookies": ""},
+    "qzone": {"enable": False, "use_proxy": False, "cookies": ""},
+    "shipinhao": {"enable": False, "use_proxy": False, "cookies": ""},
+    "wechat_article": {"enable": True, "use_proxy": False, "video_quality": "720"},
+    "qqchannel": {"enable": False, "use_proxy": False},
+    "weishi": {"enable": False, "use_proxy": False},
+    "tieba": {"enable": False, "use_proxy": False, "cookies": ""},
+    "fanqie": {"enable": False, "use_proxy": False, "cookies": ""},
+    "hongguo": {"enable": True, "use_proxy": False, "cookies": ""},
+    "toutiao": {"enable": False, "use_proxy": False},
+    "douban": {"enable": False, "use_proxy": False},
+    "acfun": {"enable": False, "use_proxy": False, "cookies": ""},
+    "allcpp": {"enable": False, "use_proxy": False, "cookies": ""},
+    "pixiv": {"enable": False, "use_proxy": True, "cookies": ""},
+    "nga": {"enable": False, "use_proxy": False, "cookies": ""},
+    "taptap": {"enable": False, "use_proxy": False},
+    "coolapk": {"enable": False, "use_proxy": False},
+    "miyoushe": {"enable": False, "use_proxy": False},
+    "hupu": {"enable": False, "use_proxy": False},
+    "csdn": {"enable": False, "use_proxy": False},
+    "cnblogs": {"enable": False, "use_proxy": False},
+    "lofter": {"enable": False, "use_proxy": False},
+    "linuxdo": {"enable": False, "use_proxy": False, "cookies": "", "user_agent": ""},
+    "github": {"enable": True, "use_proxy": True},
+    "gitee": {"enable": False, "use_proxy": False},
+    "gitlab": {"enable": False, "use_proxy": False},
+    "tiktok": {"enable": False, "use_proxy": True, "cookies": "", "video_codec_list": ["AVC", "HEV"]},
+    "instagram": {"enable": False, "use_proxy": True, "cookies": ""},
+    "x": {"enable": False, "use_proxy": True},
+    "youtube": {"enable": False, "use_proxy": True, "cookies": ""},
+    "v2ex": {"enable": False, "use_proxy": True},
+    "steam": {"enable": False, "use_proxy": True},
+    "telegram": {"enable": False, "use_proxy": True, "api_id": "", "api_hash": "", "cookies": "", "allow_private": False, "respect_single_param": False},
+    "wallpaper": {"enable": False, "use_proxy": True, "cookies": "", "steam_api_key": "", "download_source": False, "unpack_scene": True},
 }
+
 
 PLATFORM_DISPLAY_NAMES: dict[str, str] = {
     "acfun": "A站",
@@ -227,11 +72,11 @@ PLATFORM_DISPLAY_NAMES: dict[str, str] = {
     "github": "GitHub",
     "gitlab": "GitLab",
     "hupu": "虎扑",
+    "hongguo": "红果",
     "instagram": "Instagram",
     "kuaishou": "快手",
     "linuxdo": "Linux DO",
     "lofter": "老福特",
-    "metube": "油管(Metube)",
     "miyoushe": "米游社",
     "nga": "NGA",
     "pixiv": "Pixiv",
@@ -240,10 +85,12 @@ PLATFORM_DISPLAY_NAMES: dict[str, str] = {
     "shipinhao": "微信视频号",
     "steam": "Steam",
     "taptap": "TapTap",
+    "telegram": "Telegram",
     "tieba": "贴吧",
     "tiktok": "TikTok",
     "toutiao": "今日头条",
     "v2ex": "V2EX",
+    "wallpaper": "Wallpaper",
     "wechat_article": "微信公众号",
     "weibo": "微博",
     "weishi": "微视",
@@ -275,6 +122,9 @@ COOKIE_PLATFORMS: tuple[str, ...] = (
     "tiktok",
     "instagram",
     "youtube",
+    "hongguo",
+    "telegram",
+    "wallpaper",
 )
 
 # 内置默认关闭的平台，对应配置页面里“关闭的平台”的初始勾选。

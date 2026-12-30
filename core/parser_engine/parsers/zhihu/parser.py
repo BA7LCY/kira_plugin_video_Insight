@@ -50,6 +50,7 @@ from .models import (
     VideoEntry,
 )
 from .request import ZhihuClient
+from .search import MAX_PAGE_SIZE, search_posts
 
 __all__ = ["ZhihuParser"]
 
@@ -94,6 +95,19 @@ class ZhihuParser(BaseParser):
         self.ytdlp = YtDlpDownloader(
             config, headers=self.headers, proxy=self.proxy or None
         )
+
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[Post]:
+        """搜索知乎公开内容。"""
+        keyword = keyword.strip()
+        if not keyword or count <= 0:
+            return []
+        limit = min(count, MAX_PAGE_SIZE)
+        state = await self._client.search(
+            keyword, offset=(max(page, 1) - 1) * limit, limit=limit
+        )
+        return search_posts(state, platform=self.platform, downloader=self.downloader)
 
     @handle(
         "zhuanlan.zhihu.com/p/",

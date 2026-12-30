@@ -16,7 +16,7 @@ from video_insight_plugin.core.parser_engine.models import (
     FileContent,
     GalleryContent,
     ImageContent,
-    LinkContent,
+    MarkdownContent,
     LivePhotoContent,
     MediaSource,
     Platform,
@@ -114,12 +114,7 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
             TextContent("纯文字"),
             StickerContent(_source(url="https://example.test/s.png"), "贴图"),
             PostReferenceContent(quote_post, relation="quote"),
-            LinkContent(
-                "https://example.test/link",
-                title="链接标题",
-                description="链接简介",
-                preview=_source(url="https://example.test/link.jpg"),
-            ),
+            MarkdownContent("[链接](https://example.test/link)"),
             PollContent(
                 options=(PollOption("赞成", votes=3), PollOption("反对")),
                 total_votes=7,
@@ -190,9 +185,7 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
         [
             "纯文字",
             "贴图",
-            "链接标题",
-            "链接简介",
-            "https://example.test/link",
+            "[链接](https://example.test/link)",
             "投票已结束",
             "赞成 3票",
             "反对",
@@ -215,7 +208,7 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
         "text",
         "sticker",
         "post_reference",
-        "link",
+        "markdown",
         "poll",
         "image",
         "audio",
@@ -243,11 +236,8 @@ def test_serialize_parse_result_covers_content_metadata_comments_and_extra():
         },
     }
     assert contents[3] == {
-        "kind": "link",
-        "url": "https://example.test/link",
-        "title": "链接标题",
-        "description": "链接简介",
-        "preview_url": "https://example.test/link.jpg",
+        "kind": "markdown",
+        "text": "[链接](https://example.test/link)",
     }
     assert contents[4] == {
         "kind": "poll",

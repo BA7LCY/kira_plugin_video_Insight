@@ -18,7 +18,6 @@ from .parser_engine.models.content import (
     FileContent,
     GalleryContent,
     ImageContent,
-    LinkContent,
     LivePhotoContent,
     LiveRoomContent,
     MarkdownContent,
@@ -220,8 +219,6 @@ def _content_text(content: Content) -> str:
     """Return the plain text carried by one content item."""
     if isinstance(content, (TextContent, MarkdownContent)):
         return content.text
-    if isinstance(content, LinkContent):
-        return content.plain_text
     if isinstance(content, PollContent):
         return content.plain_text
     if isinstance(content, StickerContent):
@@ -295,14 +292,6 @@ def _serialize_content(
         _add(data, "alt", _clip(content.alt, CONTENT_ALT_LIMIT))
         if content.block:
             data["block"] = True
-        return data
-
-    if isinstance(content, LinkContent):
-        data = {"kind": "link"}
-        _add(data, "url", content.url)
-        _add(data, "title", _clip(content.title, TITLE_LIMIT))
-        _add(data, "description", _clip(content.description, 1000))
-        _add(data, "preview_url", _media_url(content.preview))
         return data
 
     if isinstance(content, PollContent):

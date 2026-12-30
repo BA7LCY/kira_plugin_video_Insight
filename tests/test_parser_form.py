@@ -39,15 +39,15 @@ def _build(cfg: dict) -> tuple[dict, str]:
     return build_parser_platform_settings(cfg)
 
 
-def test_default_and_empty_config_enable_34_platforms():
+def test_default_and_empty_config_enable_10_platforms():
     for cfg in ({}, {PARSER_SECTION_KEY: {}}):
         settings = load_settings(cfg)
         assert settings.parser_platform_settings_error == ""
         platforms = settings.parser_platform_settings
         assert list(platforms) == list(PLATFORM_DEFAULTS)
-        assert len(platforms) == 38
+        assert len(platforms) == 40
         disabled = {code for code, item in platforms.items() if not item["enable"]}
-        assert disabled == {"qzone", "coolapk", "lofter", "metube"}
+        assert disabled == set(PLATFORM_DEFAULTS) - {"bilibili", "douyin", "kuaishou", "xiaohongshu", "xiaoheihe", "weibo", "zhihu", "wechat_article", "hongguo", "github"}
         for item in platforms.values():
             assert "cookies" not in item
             assert "use_proxy" not in item
@@ -71,16 +71,18 @@ def test_default_platform_values_come_from_engine_defaults():
     assert platforms["douyin"]["video_quality"] == "auto"
     assert platforms["wechat_article"]["video_quality"] == "720"
     assert platforms["xiaoheihe"]["use_original_image"] is True
-    assert platforms["metube"]["enable"] is False
-    assert platforms["metube"]["metube_url"] == "http://127.0.0.1:8081"
-    assert platforms["metube"]["video_quality"] == "720"
-    assert platforms["metube"]["video_codec"] == "h264"
-    assert platforms["metube"]["video_format"] == "mp4"
-    assert platforms["metube"]["wait_timeout"] == 600
+    assert platforms["hongguo"]["enable"] is True
+    assert platforms["telegram"]["enable"] is False
+    assert platforms["telegram"]["api_id"] == ""
+    assert platforms["telegram"]["api_hash"] == ""
+    assert platforms["telegram"]["allow_private"] is False
+    assert platforms["wallpaper"]["enable"] is False
+    assert platforms["wallpaper"]["steam_api_key"] == ""
+    assert platforms["wallpaper"]["unpack_scene"] is True
     assert platforms["qzone"]["enable"] is False
     assert platforms["coolapk"]["enable"] is False
     assert platforms["lofter"]["enable"] is False
-    assert platforms["youtube"]["enable"] is True
+    assert platforms["youtube"]["enable"] is False
 
 
 def test_form_selectors_use_display_names_and_accept_codes():
@@ -88,7 +90,7 @@ def test_form_selectors_use_display_names_and_accept_codes():
         {
             PARSER_SECTION_KEY: {
                 "disabled_platforms": ["B站", "小红书"],
-                "no_proxy_platforms": ["油管", "抖音"],
+                "no_proxy_platforms": ["油管", "抖音", "Telegram"],
             },
             COOKIE_SECTION_KEY: {
                 "bilibili": " SESSDATA=abc ",
@@ -100,7 +102,8 @@ def test_form_selectors_use_display_names_and_accept_codes():
     assert platforms["bilibili"]["enable"] is False
     assert platforms["xiaohongshu"]["enable"] is False
     assert platforms["qzone"]["enable"] is True
-    assert platforms["metube"]["enable"] is True
+    assert platforms["telegram"]["enable"] is True
+    assert platforms["telegram"]["use_proxy"] is False
     assert platforms["youtube"]["use_proxy"] is False
     assert platforms["douyin"]["use_proxy"] is False
     assert "use_proxy" not in platforms["bilibili"]
@@ -125,13 +128,16 @@ def test_all_platform_advanced_fields_override_defaults():
         "parser_platform_xiaohongshu": {"video_codec_list": ["HEV"]},
         "parser_platform_xiaoheihe": {"use_original_image": False},
         "parser_platform_wechat_article": {"video_quality": "1080"},
-        "parser_platform_metube": {
-            "metube_url": "https://metube.example.test/base/",
-            "video_quality": "best",
-            "video_codec": "av1",
-            "video_format": "ios",
-            "wait_timeout": 60,
-            "delete_after_fetch": False,
+        "parser_platform_telegram": {
+            "allow_private": True,
+            "respect_single_param": True,
+            "api_id": "12345",
+            "api_hash": "sample-hash",
+        },
+        "parser_platform_wallpaper": {
+            "steam_api_key": "sample-key",
+            "download_source": True,
+            "unpack_scene": False,
         },
         "parser_platform_tiktok": {"video_codec_list": ["HEV"]},
     }
@@ -144,12 +150,10 @@ def test_all_platform_advanced_fields_override_defaults():
     assert platforms["xiaohongshu"]["video_codec_list"] == ["HEV"]
     assert platforms["xiaoheihe"]["use_original_image"] is False
     assert platforms["wechat_article"]["video_quality"] == "1080"
-    assert platforms["metube"]["metube_url"] == "https://metube.example.test/base/"
-    assert platforms["metube"]["video_quality"] == "best"
-    assert platforms["metube"]["video_codec"] == "av1"
-    assert platforms["metube"]["video_format"] == "ios"
-    assert platforms["metube"]["wait_timeout"] == 60
-    assert platforms["metube"]["delete_after_fetch"] is False
+    assert platforms["telegram"]["api_id"] == "12345"
+    assert platforms["telegram"]["allow_private"] is True
+    assert platforms["wallpaper"]["download_source"] is True
+    assert platforms["wallpaper"]["unpack_scene"] is False
     assert platforms["tiktok"]["video_codec_list"] == ["HEV"]
 
 
@@ -213,20 +217,12 @@ def test_all_platform_advanced_fields_override_defaults():
             "“取原图”只能是开启或关闭",
         ),
         (
-            {"parser_platform_metube": {"wait_timeout": 59}},
-            "“最长等待秒数”填了 59，超出范围",
+            {"parser_platform_telegram": {"allow_private": "maybe"}},
+            "“允许解析私密群组和频道”只能是开启或关闭",
         ),
         (
-            {"parser_platform_metube": {"wait_timeout": 3601}},
-            "“最长等待秒数”填了 3601，超出范围",
-        ),
-        (
-            {"parser_platform_metube": {"metube_url": "ftp://example.test"}},
-            "“MeTube 服务地址”必须是以 http:// 或 https:// 开头并包含主机名的地址",
-        ),
-        (
-            {"parser_platform_metube": {"delete_after_fetch": "maybe"}},
-            "“取回后删除 MeTube 记录”只能是开启或关闭",
+            {"parser_platform_wallpaper": {"steam_api_key": []}},
+            "“Steam Web API Key”必须是文本",
         ),
     ],
 )
@@ -256,13 +252,13 @@ def test_blank_advanced_field_uses_default_but_false_is_kept():
         {
             "parser_platform_bilibili": {"video_quality": "  "},
             "parser_platform_xiaoheihe": {"use_original_image": False},
-            "parser_platform_metube": {"delete_after_fetch": False},
+            "parser_platform_telegram": {"allow_private": False},
         }
     )
     assert error == ""
     assert platforms["bilibili"]["video_quality"] == "_720P"
     assert platforms["xiaoheihe"]["use_original_image"] is False
-    assert platforms["metube"]["delete_after_fetch"] is False
+    assert platforms["telegram"]["allow_private"] is False
 
 
 def test_old_platform_settings_field_is_ignored():
@@ -279,7 +275,7 @@ def test_old_platform_settings_field_is_ignored():
     assert error == ""
     assert "cookies" not in platforms["bilibili"]
     assert platforms["qzone"]["enable"] is False
-    assert platforms["metube"]["enable"] is False
+    assert platforms["telegram"]["enable"] is False
 
 
 def test_form_proxy_rules_match_engine_proxy_defaults():
@@ -297,7 +293,7 @@ def test_form_proxy_rules_match_engine_proxy_defaults():
     assert by_code["steam"]["use_proxy"] is False
     assert by_code["bilibili"]["use_proxy"] is True
     assert by_code["youtube"]["use_proxy"] is True
-    assert by_code["metube"]["use_proxy"] is True
+    assert by_code["telegram"]["use_proxy"] is True
 
 
 def test_schema_metadata_matches_form_specs():
@@ -317,7 +313,7 @@ def test_schema_metadata_matches_form_specs():
 
     parser_fields = schema[PARSER_SECTION_KEY]["fields"]
     labels = list(PLATFORM_LABEL_OPTIONS)
-    assert len(labels) == 38
+    assert len(labels) == 40
     for key in ("disabled_platforms", "no_proxy_platforms"):
         spec = parser_fields[key]
         assert spec["type"] == "multi_select"
@@ -327,12 +323,7 @@ def test_schema_metadata_matches_form_specs():
         DEFAULT_DISABLED_LABELS
     )
     assert parser_fields["no_proxy_platforms"]["default"] == []
-    assert parser_fields["disabled_platforms"]["default"] == [
-        "QQ空间",
-        "酷安",
-        "老福特",
-        "油管(Metube)",
-    ]
+    assert parser_fields["disabled_platforms"]["default"] == list(DEFAULT_DISABLED_LABELS)
 
     cookie_section = schema[COOKIE_SECTION_KEY]
     assert list(cookie_section["fields"]) == list(COOKIE_PLATFORMS)
@@ -379,7 +370,7 @@ def test_form_selection_cookies_and_proxy_reach_running_parser(tmp_path, ffmpeg_
             make_base_config(ffmpeg_tools),
             {
                 PARSER_SECTION_KEY: {
-                    "disabled_platforms": ["B站", "QQ空间", "油管(Metube)"],
+                    "disabled_platforms": ["B站", "QQ空间", "Telegram"],
                     "no_proxy_platforms": ["抖音"],
                     "proxy": "http://127.0.0.1:7890",
                 },
@@ -393,9 +384,9 @@ def test_form_selection_cookies_and_proxy_reach_running_parser(tmp_path, ffmpeg_
             assert plugin._parser_error == ""
             assert plugin._parser is not None
             platforms = plugin._parser.platforms()
-            assert len(platforms) == 35
-            assert {"bilibili", "qzone", "metube"}.isdisjoint(platforms)
-            assert {"coolapk", "lofter", "youtube"} <= set(platforms)
+            assert len(platforms) == 37
+            assert {"bilibili", "qzone", "telegram"}.isdisjoint(platforms)
+            assert {"coolapk", "lofter", "youtube", "wallpaper"} <= set(platforms)
 
             parser_config = plugin._parser._config
             assert parser_config.network.proxy == "http://127.0.0.1:7890"

@@ -33,7 +33,7 @@ from ..utils.markdown import escape_markdown
 from ..utils.url import is_trusted_https_url
 from .base import BaseParser, handle
 
-_FXTWITTER_STATUS_URL = "https://api.fxtwitter.com/2/status"
+_FXTWITTER_THREAD_URL = "https://api.fxtwitter.com/2/thread"
 _FXTWITTER_CONVERSATION_URL = "https://api.fxtwitter.com/2/conversation"
 _MEDIA_DOMAINS = ("twimg.com",)
 _POST_DOMAINS = ("x.com", "twitter.com")
@@ -73,7 +73,7 @@ class XParser(BaseParser):
         post_id = searched["id"]
         try:
             async with self.session.get(
-                f"{_FXTWITTER_STATUS_URL}/{post_id}",
+                f"{_FXTWITTER_THREAD_URL}/{post_id}",
                 headers={"Accept": "application/json"},
                 allow_redirects=False,
             ) as response:
@@ -102,21 +102,39 @@ class XParser(BaseParser):
                 raise ParseException("帖子不存在或不可见")
             case _:
                 raise ParseException("FxTwitter 返回了无效的帖子数据")
-        match post.get("quote"):
-            case {"type": "status", "id": str(quote_id)} as quote if (
-                quote_id.isdecimal()
+        parent = result
+        seen_ids = {post_id}
+        while True:
+            match post.get("quote"):
+                case {
+                    "type": "status" | "tombstone" as kind,
+                    "id": str(quote_id),
+                } as quoted_status if quote_id.isdecimal() and quote_id not in seen_ids:
+                    pass
+                case _:
+                    break
+            seen_ids.add(quote_id)
+            quote_url = quoted_status.get("url")
+            if not (
+                isinstance(quote_url, str)
+                and is_trusted_https_url(quote_url, _POST_DOMAINS)
             ):
-                quote_url = quote.get("url")
-                if not (
-                    isinstance(quote_url, str)
-                    and is_trusted_https_url(quote_url, _POST_DOMAINS)
-                ):
-                    quote_url = f"https://x.com/i/web/status/{quote_id}"
-                result.contents.append(
-                    PostReferenceContent(
-                        self._build_post(quote, quote_url), relation="quote"
-                    )
+                quote_url = f"https://x.com/i/web/status/{quote_id}"
+            if kind == "tombstone":
+                address = quote(quote_url, safe=":/?#[]@!$&'()*+,;=%")
+                unavailable = Post(
+                    self.platform,
+                    source_id=quote_id,
+                    url=quote_url,
+                    contents=[MarkdownContent(f"<{address}>")],
                 )
+                parent.contents.append(
+                    PostReferenceContent(unavailable, relation="quote")
+                )
+                break
+            quoted_post = self._build_post(quoted_status, quote_url)
+            parent.contents.append(PostReferenceContent(quoted_post, relation="quote"))
+            parent, post = quoted_post, quoted_status
         if not result.contents:
             raise ParseException("帖子没有可解析的内容")
         await self._add_comments(result, post_id)
@@ -151,6 +169,15 @@ class XParser(BaseParser):
                     continue
             text = reply.get("text")
             text = text.strip() if isinstance(text, str) else ""
+            match reply.get("raw_text"):
+                case {
+                    "text": str(raw),
+                    "display_text_range": [int(start), int(end)],
+                } if 0 < start <= end and start <= len(raw):
+                    # FxTwitter expands URLs in text, so apply only the hidden mention prefix.
+                    prefix = raw[:start].rstrip()
+                    if fullmatch(r"@[A-Za-z0-9_]+(?:\s+@[A-Za-z0-9_]+)*", prefix):
+                        text = sub(rf"^{escape(prefix)}(?=\s|$)\s*", "", text, count=1)
             pictures = tuple(
                 content.source
                 for content in self._parse_media(reply.get("media"))
@@ -166,6 +193,9 @@ class XParser(BaseParser):
                 Comment(
                     source_id=parse_comment_id(reply.get("id")),
                     author=name if isinstance(name, str) else "无用户名",
+                    language_code=lang
+                    if isinstance(lang := reply.get("lang"), str)
+                    else "",
                     contents=(
                         *((TextContent(text),) if text else ()),
                         *(ImageContent(source) for source in pictures),
@@ -219,6 +249,7 @@ class XParser(BaseParser):
         return Post(
             platform=self.platform,
             source_id=post.get("id"),
+            language_code=lang if isinstance(lang := post.get("lang"), str) else "",
             author=author,
             timestamp=timestamp,
             url=url,

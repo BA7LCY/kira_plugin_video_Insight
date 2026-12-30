@@ -11,11 +11,12 @@ from ...exception import ContentUnavailableError, ParseException
 from ...models import (
     Author,
     ImageContent,
-    LinkContent,
+    MarkdownContent,
     Platform,
     Post,
     TextContent,
 )
+from ...utils.markdown import format_markdown_link
 from ...utils.time import format_friendly_time
 from ...utils.url import is_trusted_https_url
 from ...utils.webpage import fetch_public_page
@@ -130,11 +131,11 @@ class FanqieParser(BaseParser):
                     self.downloader.download(book.cover_url, default_suffix=".jpg")
                 )
             )
+        links = []
         if book.first_chapter_id and book.first_chapter_id != book.latest_chapter_id:
-            result.contents.append(
-                LinkContent(
-                    url=f"{self.ORIGIN}/reader/{book.first_chapter_id}",
-                    title="开始阅读",
+            links.append(
+                format_markdown_link(
+                    "开始阅读", f"{self.ORIGIN}/reader/{book.first_chapter_id}"
                 )
             )
         if book.latest_chapter_id:
@@ -143,11 +144,13 @@ class FanqieParser(BaseParser):
                 if book.latest_chapter_title
                 else "最新章节"
             )
-            result.contents.append(
-                LinkContent(
-                    url=f"{self.ORIGIN}/reader/{book.latest_chapter_id}", title=title
+            links.append(
+                format_markdown_link(
+                    title, f"{self.ORIGIN}/reader/{book.latest_chapter_id}"
                 )
             )
+        if links:
+            result.contents.append(MarkdownContent("\n\n".join(links)))
         return result
 
     @handle(
@@ -192,6 +195,8 @@ class FanqieParser(BaseParser):
         )
         if book_id := chapter_id(chapter.get("bookId")):
             result.contents.append(
-                LinkContent(url=f"{self.ORIGIN}/page/{book_id}", title="作品主页")
+                MarkdownContent(
+                    format_markdown_link("作品主页", f"{self.ORIGIN}/page/{book_id}")
+                )
             )
         return result

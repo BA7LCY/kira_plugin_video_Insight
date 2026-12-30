@@ -152,7 +152,7 @@ class Settings:
     vision_timeout_sec: float = 1800.0
     vision_verify_ssl: bool = True
 
-    # Link parser (astrbot_plugin_parser v2.4.2 engine, tool-only).
+    # Link parser (astrbot_plugin_parser v2.4.6 engine, tool-only).
     parser_platform_settings: dict[str, Any] = field(
         default_factory=default_platform_settings, repr=False
     )

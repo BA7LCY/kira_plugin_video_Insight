@@ -12,6 +12,7 @@ from .gitee import GiteeParser
 from .github import GitHubParser
 from .gitlab import GitLabParser
 from .hupu import HupuParser
+from .hongguo import HongguoParser
 from .instagram import InstagramParser
 from .kuaishou import KuaiShouParser
 from .linuxdo import LinuxDoParser
@@ -24,10 +25,12 @@ from .qzone import QZoneParser
 from .shipinhao import ShipinhaoParser
 from .steam import SteamParser
 from .taptap import TapTapParser
+from .telegram import TelegramParser
 from .tieba import TiebaParser
 from .tiktok import TikTokParser
 from .toutiao import ToutiaoParser
 from .v2ex import V2EXParser
+from .wallpaper import WallpaperParser
 from .wechat_article import WeChatArticleParser
 from .weibo import WeiBoParser
 from .weishi import WeishiParser
@@ -35,8 +38,6 @@ from .x import XParser
 from .xiaoheihe import XiaoheiheParser
 from .xiaohongshu import XiaohongshuParser
 from .youtube import YouTubeParser
-# MeTube 通过共享关键词接管 YouTube 链接，因此必须在 YouTube 之后注册。
-from .metube import MetubeParser
 from .zhihu import ZhihuParser
 
 __all__ = [
@@ -47,6 +48,7 @@ __all__ = [
     "DouyinParser",
     "FanqieParser",
     "GitHubParser",
+    "HongguoParser",
     "InstagramParser",
     "KuaiShouParser",
     "NGAParser",
@@ -63,7 +65,6 @@ __all__ = [
     "YouTubeParser",
     "ZhihuParser",
     "ShipinhaoParser",
-    "MetubeParser",
     "MiyousheParser",
     "WeishiParser",
     "SteamParser",
@@ -79,4 +80,6 @@ __all__ = [
     "LinuxDoParser",
     "LofterParser",
     "TapTapParser",
+    "TelegramParser",
+    "WallpaperParser",
 ]

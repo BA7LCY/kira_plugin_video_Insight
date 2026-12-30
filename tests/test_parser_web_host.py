@@ -211,7 +211,7 @@ def test_host_platform_catalog_toggles_cookies_and_persistence(host):
     )
     assert response.status_code == 200
     catalog = {item["name"]: item for item in response.json()}
-    assert {"bilibili", "qzone", "metube", "github"} <= set(catalog)
+    assert {"bilibili", "qzone", "telegram", "wallpaper", "hongguo", "github"} <= set(catalog)
     assert catalog["bilibili"]["display_name"] == "B站"
     assert catalog["bilibili"]["enabled"] is True
     assert catalog["bilibili"]["can_login"] is True
@@ -221,7 +221,8 @@ def test_host_platform_catalog_toggles_cookies_and_persistence(host):
     assert catalog["bilibili"]["can_configure_cookies"] is True
     assert catalog["bilibili"]["credential_status"] == "missing"
     assert catalog["qzone"]["enabled"] is False
-    assert catalog["metube"]["enabled"] is False
+    assert catalog["telegram"]["enabled"] is False
+    assert catalog["wallpaper"]["enabled"] is False
     assert catalog["github"]["can_configure_cookies"] is False
 
     enabled_response = client.get(_api("platforms"), headers=AUTH)
@@ -229,7 +230,8 @@ def test_host_platform_catalog_toggles_cookies_and_persistence(host):
     enabled_names = {item["name"] for item in enabled_response.json()}
     assert "bilibili" in enabled_names
     assert "qzone" not in enabled_names
-    assert "metube" not in enabled_names
+    assert "telegram" not in enabled_names
+    assert "wallpaper" not in enabled_names
 
     store_path = host.data_dir / "webui" / "platforms.json"
     assert not store_path.exists()
@@ -325,7 +327,9 @@ def test_host_samples_check_login_and_login_sse(host, monkeypatch):
     assert cases["regular_video"]["desc"] == "普通视频"
     assert cases["regular_video"]["text"].startswith("https://www.bilibili.com/video/")
     assert "qzone" not in groups
-    assert "metube" not in groups
+    assert "telegram" not in groups
+    assert "wallpaper" not in groups
+    assert "hongguo" in groups
 
     check = client.post(
         _api("login/check"),

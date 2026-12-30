@@ -1,6 +1,6 @@
 """解析引擎的配置类型（不依赖 KiraAI 或 AstrBot）。
 
-本文件以 astrbot_plugin_parser v2.4.2 的 core/config.py 为蓝本改写：
+本文件以 astrbot_plugin_parser v2.4.6 的 core/config.py 为蓝本改写：
 保留解析器实际读取的字段与行为，并去掉对 AstrBot 配置对象和路径工具的依赖。
 数据目录、临时目录都由插件通过参数传入，必须位于插件数据目录内。
 """
@@ -29,6 +29,7 @@ _PARSER_ITEM_FIELDS: frozenset[str] = frozenset(
         "enable",
         "use_proxy",
         "cookies",
+        "user_agent",
         "use_original_image",
         "video_codec_list",
         "video_quality",
@@ -39,6 +40,13 @@ _PARSER_ITEM_FIELDS: frozenset[str] = frozenset(
         "wait_timeout",
         "delete_after_fetch",
         "nsfw",
+        "api_id",
+        "api_hash",
+        "allow_private",
+        "respect_single_param",
+        "steam_api_key",
+        "download_source",
+        "unpack_scene",
     }
 )
 
@@ -65,6 +73,14 @@ _OVERRIDE_TYPES: dict[str, str] = {
     "wait_timeout": "int",
     "delete_after_fetch": "bool",
     "nsfw": "str",
+    "user_agent": "str",
+    "api_id": "str",
+    "api_hash": "str",
+    "allow_private": "bool",
+    "respect_single_param": "bool",
+    "steam_api_key": "str",
+    "download_source": "bool",
+    "unpack_scene": "bool",
 }
 
 _TYPE_LABELS = {
@@ -194,12 +210,27 @@ class SendConfig:
     """发送相关字段；本插件不发送解析卡片，但卡片渲染会读取单页高度上限。"""
 
     single_media_mode: str = "smart"
+    attach_images: bool = False
     card_page_height: int = 5000
     markdown_threshold: int = 5000
     forward_threshold: int = 2
     forward_batch_size: int = 20
     show_download_fail_tip: bool = True
     recall_results: bool = True
+
+
+@dataclass
+class TranslateConfig:
+    """Configure translation support retained from the upstream parser."""
+
+    enable: bool = False
+    card_auto: bool = True
+    target_language: str = "zh"
+    foreign_ratio: float = 0.5
+    provider_id: str = ""
+    timeout: int = 60
+    max_concurrency: int = 4
+    max_input_chars: int = 18000
 
 
 @dataclass
@@ -248,6 +279,7 @@ class PluginConfig:
         rules: ParseRules | None = None,
         collection: CollectionConfig | None = None,
         send: SendConfig | None = None,
+        translate: TranslateConfig | None = None,
         max_duration: float | None = None,
         max_size: int | None = None,
         timezone_info: tzinfo | None = None,
@@ -292,6 +324,7 @@ class PluginConfig:
         self.rules = rules or ParseRules()
         self.collection = collection or CollectionConfig()
         self.send = send or SendConfig()
+        self.translate = translate or TranslateConfig()
         self._on_cookies_changed = on_cookies_changed
         self._on_platform_enabled_changed = on_platform_enabled_changed
 

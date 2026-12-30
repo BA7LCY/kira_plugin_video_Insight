@@ -351,7 +351,7 @@ def make_base_config(
             "verify_ssl": True,
         },
         "section_parser": {
-            "disabled_platforms": ["QQ空间", "油管(Metube)"],
+            "disabled_platforms": ["QQ空间", "Telegram"],
             "no_proxy_platforms": [],
             "proxy": "",
             "max_duration_sec": 900.0,

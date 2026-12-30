@@ -45,7 +45,7 @@ from ...models import (
     Content,
     GalleryContent,
     ImageContent,
-    LinkContent,
+    MarkdownContent,
     LivePhotoContent,
     LiveRoomContent,
     MediaSource,
@@ -63,6 +63,7 @@ from ...utils.comments import (
 )
 from ...utils.counts import parse_count
 from ...utils.live_photo import live_photo
+from ...utils.markdown import format_markdown_link
 from ..base import BaseParser, ParseException, handle
 from .api import BilibiliApiClient
 from .common import VIDEO_BASE_URL, WEB_BASE_URL
@@ -1074,6 +1075,19 @@ class BilibiliParser(BaseParser):
         favdata = convert(fav_dict, FavData)
 
         owner = favdata.info.upper
+        contents: list[Content] = []
+        if favdata.info.intro:
+            contents.append(TextContent(favdata.info.intro))
+        for fav in favdata.medias:
+            if fav.cover:
+                contents.append(
+                    ImageContent(
+                        self.downloader.download(fav.cover, default_suffix=".jpg")
+                    )
+                )
+            contents.append(MarkdownContent(format_markdown_link(fav.title, fav.url)))
+            if fav.intro:
+                contents.append(TextContent(fav.intro))
         return Post(
             platform=self.platform,
             source_id=str(fav_id),
@@ -1083,17 +1097,7 @@ class BilibiliParser(BaseParser):
             timestamp=favdata.timestamp,
             updated_at=favdata.info.mtime or None,
             author=self._build_author(owner.name, owner.face, owner.mid),
-            contents=[
-                LinkContent(
-                    url=fav.url,
-                    title=fav.title,
-                    description=fav.intro,
-                    preview=self.downloader.download(fav.cover, default_suffix=".jpg")
-                    if fav.cover
-                    else None,
-                )
-                for fav in favdata.medias
-            ],
+            contents=contents,
         )
 
     async def _get_video(

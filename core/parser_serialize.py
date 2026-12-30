@@ -17,7 +17,6 @@ from .parser_engine.models import (
     FileContent,
     GalleryContent,
     ImageContent,
-    LinkContent,
     LivePhotoContent,
     LiveRoomContent,
     MarkdownContent,
@@ -130,7 +129,7 @@ def serialize_post(
                 text_parts.append(content.text)
                 continue
             if isinstance(content, PostReferenceContent):
-                if include_reference or content.is_embedded:
+                if include_reference:
                     contents.append(
                         {
                             "kind": "post_reference",
@@ -138,8 +137,7 @@ def serialize_post(
                             "post": serialize_post(
                                 content.post,
                                 assets,
-                                include_reference=include_reference
-                                and content.is_embedded,
+                                include_reference=include_reference,
                             ),
                         }
                     )
@@ -161,17 +159,6 @@ def serialize_post(
                 if content.keyframe is not None:
                     room["keyframe"] = media_asset(content.keyframe.source)
                 contents.append(room)
-                continue
-            if isinstance(content, LinkContent):
-                text_parts.append(content.plain_text)
-                link: ContentItem = {"kind": "link", "url": content.url}
-                if content.title:
-                    link["title"] = content.title
-                if content.description:
-                    link["description"] = content.description
-                if content.preview is not None:
-                    link["preview"] = media_asset(content.preview)
-                contents.append(link)
                 continue
             if isinstance(content, PollContent):
                 text = content.plain_text

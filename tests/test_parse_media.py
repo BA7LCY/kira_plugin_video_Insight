@@ -15,7 +15,7 @@ from video_insight_plugin.core.parse_output import serialize_parse_result
 from video_insight_plugin.core.parser_engine.models import (
     Author,
     ImageContent,
-    LinkContent,
+    MarkdownContent,
     MediaSource,
     MediaUpdate,
     Platform,
@@ -103,7 +103,7 @@ def test_download_primary_media_saves_only_unique_primary_media(tmp_path):
                 ImageContent(image_source, alt="配图"),
                 ImageContent(image_source, alt="重复配图"),
                 StickerContent(sticker_source, "贴图"),
-                LinkContent("https://example.test/link", preview=preview),
+                MarkdownContent("[链接](https://example.test/link)"),
             ],
         )
         video_path = tmp_path / "src-video.mp4"

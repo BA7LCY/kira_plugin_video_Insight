@@ -41,7 +41,6 @@ from .parser_engine.models import (
     CommentThread,
     FileContent,
     ImageContent,
-    LinkContent,
     LivePhotoContent,
     LiveRoomContent,
     LoginStatus,
@@ -119,7 +118,6 @@ class WebItem:
         cls,
         content: TextContent
         | MarkdownContent
-        | LinkContent
         | LiveRoomContent
         | MediaContent,
         *,
@@ -141,16 +139,6 @@ class WebItem:
             return cls(
                 "markdown",
                 {"text": content.text, "html": "".join(render_markdown(content.text))},
-            )
-        if isinstance(content, LinkContent):
-            return cls(
-                "link",
-                {
-                    "title": content.title,
-                    "link_url": content.url,
-                    "description": content.description,
-                },
-                cover=cover,
             )
         if isinstance(content, LiveRoomContent):
             return cls(
@@ -874,10 +862,9 @@ class ParserWebController:
             cover_index = None
             for content in iter_content_items(post.contents or ()):
                 if isinstance(content, PostReferenceContent):
-                    if include_reference or content.is_embedded:
+                    if include_reference:
                         referenced = serialize_preview(
-                            content.post,
-                            include_reference=include_reference and content.is_embedded,
+                            content.post, include_reference=include_reference
                         )
                         indexes.append(
                             add_item(
@@ -890,15 +877,6 @@ class ParserWebController:
                     continue
                 if isinstance(content, (TextContent, MarkdownContent)):
                     indexes.append(add_item(WebItem.from_content(content)))
-                    continue
-                if isinstance(content, LinkContent):
-                    indexes.append(
-                        add_item(
-                            WebItem.from_content(
-                                content, cover=add_image(content.preview)
-                            )
-                        )
-                    )
                     continue
                 if isinstance(content, (PollContent, StickerContent)):
                     text = (

@@ -287,6 +287,31 @@ url = "https://fanqienovel.com/page/7593728930708737086"
 desc = "番茄小说公开章节详情。"
 url = "https://fanqienovel.com/reader/7593728952833688126"
 
+[hongguo.series]
+desc = "红果官网详情页，默认解析第 1 集。"
+url = "https://hongguoduanju.com/detail?series_id=7709868517012540478"
+
+[hongguo.short_link]
+desc = "红果分享短链，解析第 1 集。"
+url = "https://novelquickapp.com/s/P-6PsHeJXz8/"
+
+[wallpaper.workshop]
+desc = "Wallpaper Engine 公开创意工坊作品页。"
+url = "https://steamcommunity.com/sharedfiles/filedetails/?id=1425503532"
+live = true
+
+[telegram.public_post]
+desc = "Telegram 官方公开频道帖子。"
+url = "https://t.me/telegram/1"
+
+[telegram.photo]
+desc = "Telegram 官方频道的图文帖。"
+url = "https://t.me/telegram/457"
+
+[telegram.video]
+desc = "公开视频帖的网页预览。"
+url = "https://t.me/telegram/459"
+
 [toutiao.article]
 desc = "今日头条公开文章。"
 url = "https://m.toutiao.com/article/6863086363596554759/"

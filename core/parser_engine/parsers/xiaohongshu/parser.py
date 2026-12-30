@@ -33,9 +33,11 @@ from ...utils.comments import (
 from ...utils.cookie import CookieJar
 from ...utils.counts import parse_count
 from ...utils.live_photo import live_photo
+from ...utils.time import parse_duration
 from ...utils.url import is_trusted_https_url
 from ..base import BaseParser, ParseException, Platform, handle
 from .login import XiaohongshuLoginProvider
+from .search import search_notes
 
 _STICKER_PATTERN = re.compile(r"\[(\w{1,24}R)\]")
 _TOPIC_MARKER = re.compile(r"#([^#\r\n]+?)\[话题\](?:#(?![^#\r\n]+\[话题\]))?")
@@ -214,6 +216,85 @@ class XiaohongshuParser(BaseParser):
             config, headers=self.headers, proxy=self.proxy
         )
         self._resources.push_async_callback(self.downloader.close)
+
+    async def search(
+        self, keyword: str, *, page: int = 1, count: int = 10
+    ) -> list[Post]:
+        """使用网页版登录态搜索图文和视频笔记，选中后再加载正文。"""
+        if not (keyword := keyword.strip()) or count < 1 or page < 1:
+            return []
+        items = await search_notes(
+            self.session, self.cookiejar, keyword, page=page, count=count
+        )
+        posts: dict[str, Post] = {}
+        for item in items:
+            if not isinstance(item, dict) or item.get("model_type") != "note":
+                continue
+            note_id = item.get("id")
+            card = item.get("note_card")
+            token = item.get("xsec_token")
+            if (
+                not isinstance(note_id, str)
+                or not re.fullmatch(r"[0-9a-fA-F]{24}", note_id)
+                or note_id in posts
+                or not isinstance(card, dict)
+                or card.get("type") not in ("normal", "video")
+                or not isinstance(token, str)
+                or not token.strip()
+            ):
+                continue
+            posts[note_id] = self._search_post(note_id, token, card)
+        return list(posts.values())
+
+    def _search_post(self, note_id: str, token: str, card: dict) -> Post:
+        def text(value: object) -> str:
+            return value.strip() if isinstance(value, str) else ""
+
+        author = None
+        user = card.get("user")
+        if isinstance(user, dict) and (
+            name := text(user.get("nickname")) or text(user.get("nick_name"))
+        ):
+            author = self._build_author(
+                name,
+                comment_media_url(user.get("avatar"), self.MEDIA_DOMAINS) or "",
+                text(user.get("user_id")),
+            )
+        cover = None
+        image = card.get("cover")
+        if isinstance(image, dict):
+            for key in ("url_default", "url_pre", "url"):
+                if url := comment_media_url(image.get(key), self.MEDIA_DOMAINS):
+                    cover = ImageContent(
+                        self.downloader.download(url, default_suffix=".jpg")
+                    )
+                    break
+        duration = None
+        video = card.get("video")
+        if isinstance(video, dict) and isinstance(capa := video.get("capa"), dict):
+            duration = parse_duration(capa.get("duration"))
+        info = card.get("interact_info")
+        if not isinstance(info, dict):
+            info = {}
+        query = urlencode({"xsec_token": token, "xsec_source": "pc_search"})
+        return Post(
+            platform=self.platform,
+            source_id=note_id,
+            url=f"{self.BASE_URL}/explore/{note_id}?{query}",
+            title=text(card.get("display_title")) or text(card.get("title")) or "小红书笔记",
+            contents=None,
+            author=author,
+            cover=cover,
+            duration=duration,
+            comment_count=parse_comment_count(info.get("comment_count")),
+            **_post_interactions(
+                {
+                    "likedCount": info.get("liked_count"),
+                    "collectedCount": info.get("collected_count"),
+                    "shareCount": info.get("shared_count", info.get("share_count")),
+                }
+            ),
+        )
 
     @handle("xhslink.com", r"xhslink\.com/[A-Za-z0-9._?%&+=/#@-]+")
     @handle("xhslink.cn", r"xhslink\.cn/[A-Za-z0-9._?%&+=/#@-]+")

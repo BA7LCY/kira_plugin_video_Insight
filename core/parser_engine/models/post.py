@@ -10,6 +10,7 @@ from .content import (
     PostReferenceContent,
     StickerContent,
     TextContent,
+    Translation,
 )
 from .media import MediaSource
 
@@ -85,6 +86,10 @@ class Comment:
     """平台展示的评论设备名称"""
     author_replied: bool = False
     """原内容作者是否回复过这条评论"""
+    translation: Translation | None = None
+    """Machine translation for display; set on presentation copies only."""
+    language_code: str = ""
+    """Source language tag supplied for this comment."""
 
     @property
     def text(self) -> str:
@@ -156,12 +161,16 @@ class Post:
     """最近更新时间的 Unix 时间戳，单位为秒"""
     tags: tuple[str, ...] = ()
     """平台提供的作品标签，按来源顺序排列"""
+    language_code: str = ""
+    """Source language tag supplied for the post body."""
     contents: list[Content] | None = field(default_factory=list, repr=False)
     """按原顺序排列的正文，None 表示尚未加载"""
     duration: int | None = None
     """整帖时长，单位为秒"""
     view_count: int | None = None
     """平台报告的整帖观看量，可对应浏览、阅读或播放量"""
+    device: str = ""
+    """平台展示的帖子发布设备或客户端名称"""
     like_count: int | None = None
     """平台返回的点赞量"""
     favorite_count: int | None = None
@@ -179,22 +188,13 @@ class Post:
     extra: dict[str, Any] = field(default_factory=dict, repr=False)
     """解析器保留的备用信息"""
 
-    def iter_referenced_posts(
-        self, *, include_reference: bool = True
-    ) -> Iterator["Post"]:
-        """Yield visible references in content order.
-
-        Args:
-            include_reference: Whether a quote or repost may be expanded.
+    def iter_referenced_posts(self) -> Iterator["Post"]:
+        """Yield references in content order.
 
         Yields:
-            Referenced posts, including embedded works within a direct reference.
+            Referenced posts and their embedded works.
         """
         for content in self.contents or ():
-            if isinstance(content, PostReferenceContent) and (
-                include_reference or content.is_embedded
-            ):
+            if isinstance(content, PostReferenceContent):
                 yield content.post
-                yield from content.post.iter_referenced_posts(
-                    include_reference=include_reference and content.is_embedded
-                )
+                yield from content.post.iter_referenced_posts()

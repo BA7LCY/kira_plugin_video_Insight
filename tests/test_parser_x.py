@@ -58,7 +58,7 @@ def test_x_status_body_formats_facets_as_inline_markdown_links(tmp_path):
             },
         }
         http = FakeSession(
-            [FakeResponse(json={"code": 200, "status": status})]
+            [FakeResponse(json={"code": 200, "status": status, "thread": []})]
         )
         parser._session = http
         try:
@@ -67,7 +67,7 @@ def test_x_status_body_formats_facets_as_inline_markdown_links(tmp_path):
             await parser.close_session()
 
         assert len(http.calls) == 1
-        assert http.calls[0][1] == f"https://api.fxtwitter.com/2/status/{POST_ID}"
+        assert http.calls[0][1] == f"https://api.fxtwitter.com/2/thread/{POST_ID}"
         post_body, poll = result.contents
         assert isinstance(post_body, MarkdownContent)
         target = "https://example.com/details(latest)?a=1&amp;b=2"
