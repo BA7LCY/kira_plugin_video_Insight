@@ -4,7 +4,7 @@
 
 看懂视频 · 听懂音频 · 解析 40 个平台的链接
 
-![version](https://img.shields.io/badge/version-1.2.0-4e9a06)
+![version](https://img.shields.io/badge/version-1.3.0-4e9a06)
 [![KiraAI](https://img.shields.io/badge/KiraAI-%E2%89%A53.5.0-3d7fbf)](https://github.com/KiraAI-Dev/KiraAI)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776ab)](https://www.python.org/)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-9aa0a6)](LICENSE)
