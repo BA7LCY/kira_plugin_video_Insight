@@ -28,7 +28,7 @@
 | --- | --- |
 | `video_understand` | 后台理解视频或音频，完成后通知当前会话；支持直链、B 站、40 个平台链接、`local_path`、追问和时间段 |
 | `parse_link` | 解析链接或按 `candidate_index` 取最近候选；返回标题、摘要、作者、正文、评论和媒体直链等 JSON，可下载、异步发送或提交视频理解 |
-| `search_media` | 搜索 26 个已启用平台，返回编号候选并尝试发 Blitz 卡；可翻页，选定后调 `parse_link` |
+| `search_media` | 跨平台搜索、翻页、发候选图或按编号直接发送媒体 |
 
 ## 30 秒上手
 
@@ -50,7 +50,9 @@
 | “帮我把这个链接解析一下” | `parse_link(url=链接)` | 返回外部 JSON；默认不下载、不发送、不理解 |
 | “把这个视频发出来” | `parse_link(url=链接, send_media=["video"])` | 立即返回；后台下载并发送首条主要媒体；成功或取消不通知，最终失败或结果未确认时异步通知 AI |
 | “顺便看看链接里的视频讲了什么” | `parse_link(url=链接, understand=true, question=...)` | 解析并提交首个视频理解；同时设 `send_media` 时后台先发送再提交理解 |
-| “帮我找找猫的视频” | `search_media(keyword="猫 视频")` | 返回编号文字候选并尝试发 Blitz 候选卡；用户选定后 AI 再调 `parse_link(url=选定链接)` |
+| “帮我找找猫的视频” | `search_media(keyword="猫 视频")` | 默认发编号候选图，选好后按编号调用 `parse_link` |
+| “搜猫，发第二条视频” | `search_media(keyword="猫", candidate_index=2, send_media=["video"])` | 直接选中本页第二条，不发卡 |
+| “搜猫，挑一条发图” | `search_media(keyword="猫", selection="model")` | AI 选好后调 `parse_link(candidate_index=编号, send_media=["image"])` |
 
 - `video_understand` 每次只给 `url`、`local_path`、`session_id` 之一；`local_path` 须为插件数据目录或 `section_security.allowed_video_dirs` 内的绝对路径。
   `url` 支持直链、B 站 BV/av/b23 和 `parse_link` 支持平台的音视频页（视频优先，无视频用音频）；
@@ -61,18 +63,15 @@
   `send_media` 可选 `video`/`image`/`audio`/`file`，每类只发首条主要媒体，不含封面，忽略 `download`。
 - 引用机器人发过的视频时，`video_understand` 优先复用 KiraAI 消息历史的本地归档或插件 `downloads`，取不到再回退引用链接；
   宿主归档不开放给模型，复用或缓存不触发分析、消息或通知。
-- 后台任务立即返回编号并提示不要重复提交，完成后通知主模型。
-  `send_media` 成功或取消不通知，最终失败或未确认（含 QQ 视频超时）会异步通知主模型并写日志；不自动补发失败说明或重试。
-- `search_media` 只查已启用且支持搜索的平台；指定 `platform` 只查它，否则按顺序试到首个有结果平台；
-  同步执行，预算 45 秒；超时或卡片失败只返回文字候选。
-  普通搜索发送候选卡；明确要求搜索后发视频时传 `send_media=["video"]`，只返回编号文字候选；选定后调用 `parse_link(candidate_index=编号, send_media=["video"])` 提交后台。
-  翻页传 `page`（从 1 开始）；第 2 页起带同一 `platform`，卡片标页码，编号只在本页有效。
-  封面先校验；全无封面为文字卡，有封面取图失败保留占位；失败记警告。
-  结果是外部数据，不自动解析、下载或理解；提交即返回，主模型不等最终回执，失败/未确认才异步通知。
-  最近一次非空搜索候选只存内存（30 分钟、最多 64 个聊天，重启清空），不注入模型上下文；
-  无链接调 `parse_link(candidate_index=编号)`，不触发搜索或发图。
-  同批图只发一次，返回 `already_sent`；失败可重试，重复搜索不拦截。
-  新搜索卡发送成功后，仅 QQ OneBot 会 `delete_msg` 撤回上一张本插件搜索卡；其他平台跳过，失败只写日志。
+- 发送入队即返回，主模型可自然接话，不等下载；成功或取消静默，失败或未确认才通知主模型，不重发。
+- `search_media` 只查已启用的可搜索平台；不指定 `platform` 时取首个有结果的平台。搜索预算 45 秒。
+  默认 `selection=user` 发候选卡；AI 代选用 `selection=model` 只看文字。无编号时 `send_media` 不发原媒体。
+  指定编号和类型则直接发送。编号指本页结果，不是帖内第几张图；越界不换条。
+  类型同 `parse_link`，入队只回选中摘要。
+  翻页传 `page`，第 2 页起带同一 `platform`；卡片标页码。全无封面为文字卡，取图失败保留占位，发图失败仍有文字候选。
+  最近一次非空候选仅存内存（30 分钟、最多 64 个聊天，重启清空），不注入模型上下文；
+  复用 `parse_link(candidate_index=编号)`，发送时附 `send_media`，无需重搜。
+  同批卡只发一次（`already_sent`），失败可重试。仅 QQ OneBot 在新卡发出后尝试撤回旧卡。
 
 ## 配置速查
 

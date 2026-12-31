@@ -32,6 +32,24 @@ CANDIDATE_LOOKUP_OUT_OF_RANGE = "out_of_range"
 CANDIDATE_LOOKUP_NO_URL = "no_url"
 
 
+def normalize_candidate_index(value: Any) -> int:
+    """两个工具共用从 1 开始的编号；0 仅表示没有传编号。"""
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return 0
+        if value.isascii() and value.isdigit():
+            try:
+                value = int(value)
+            except ValueError:
+                pass
+    if type(value) is not int or value < 1:
+        raise ValueError("参数 candidate_index 必须是大于等于 1 的整数（从 1 开始编号）。")
+    return value
+
+
 def _snapshot_candidates(
     candidates: Sequence[Mapping[str, Any]],
     *,

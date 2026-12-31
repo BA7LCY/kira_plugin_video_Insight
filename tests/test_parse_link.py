@@ -1139,8 +1139,9 @@ def test_parse_link_candidate_index_routes_to_send_and_understanding(
         captured = {}
 
         async def capture_submit(
-            submit_event, text, platform, kinds, *, understand=False, question=""
+            submit_event, text, platform, kinds, *, candidate=None, understand=False, question=""
         ):
+            assert candidate == {"url": url}
             captured.update(
                 {
                     "event": submit_event,

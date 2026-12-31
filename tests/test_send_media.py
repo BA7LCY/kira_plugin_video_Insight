@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -452,6 +453,76 @@ def test_send_mode_passes_512mb_limits_to_settings_and_parser(tmp_path, ffmpeg_t
         finally:
             plugin._parser = original
             await plugin.terminate()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("platform", "label", "url", "kinds"),
+    [
+        ("douyin", "抖音", URL, ["video"]),
+        ("xiaohongshu", "小红书", "https://www.xiaohongshu.com/explore/abc", ["image", "audio", "file"]),
+    ],
+)
+def test_direct_search_queues_selected_post_once_without_card(
+    tmp_path, ffmpeg_tools, platform, label, url, kinds
+):
+    async def scenario():
+        post, firsts = _all_media_result()
+        started, gate = asyncio.Event(), asyncio.Event()
+        fake = DelayedParserService(
+            post, updates=_write_updates(tmp_path, firsts, kinds),
+            started=started, gate=gate, platforms=[platform],
+        )
+        calls = []
+
+        async def search(keyword, *, platform_name, page, count):
+            calls.append((keyword, platform_name, page, count))
+            return SimpleNamespace(
+                results=[
+                    Post(Platform(platform, label), title="未选中", url=url + "?other"),
+                    Post(Platform(platform, label), title="命中项", url=url, duration=12),
+                ],
+                attempted_platforms=[platform],
+            )
+
+        fake.search_platform_choices = lambda: [(platform, label)]
+        fake.resolve_search_platform = lambda value: platform if value == label else None
+        fake.search_batch = search
+        async with _running(tmp_path, ffmpeg_tools, fake) as (plugin, ctx, event):
+            plugin._search_candidates.record(event.sid, [{"url": "old"}] * 2, card_sent=True)
+            ack = await asyncio.wait_for(
+                plugin._tool_search_media(
+                    event, keyword="测试", platform=label, page=2,
+                    candidate_index="2", send_media=kinds, selection="model",
+                ),
+                timeout=2,
+            )
+            assert calls == [("测试", platform, 2, 9)]
+            assert plugin_main.TASK_ACCEPTED_GUIDANCE in ack
+            assert "不可信" in ack and "memory_add" in ack and "勿断言已发出或失败" in ack
+            assert len(ack) < 450 and "未选中" not in ack and url not in ack
+            body = ack.split("<untrusted_selection>")[1].split("</untrusted_selection>")[0]
+            data = json.loads(body)
+            assert data["status"] == "queued" and data["send_media"] == kinds
+            assert data["selected"]["index"] == 2
+            assert data["selected"]["title"] == "命中项"
+            assert data["selected"]["platform"] == label
+            assert data["selected"]["duration"] == "0:12"
+            assert "candidates" not in data
+            await asyncio.wait_for(started.wait(), timeout=2)
+            assert fake.parse_calls == [{"text": url, "platform_name": None}]
+            assert not fake.load_calls and not ctx.sent and not ctx.event_bus.events
+            assert plugin._search_candidates.lookup(event.sid, 2).url == url
+            duplicate = await plugin._tool_parse_link(event, candidate_index=2, send_media=kinds)
+            assert "没有重复提交" in duplicate and "queued" not in duplicate
+            record = _only_record(plugin)
+            gate.set()
+            await plugin._tasks.wait_for_completion(record.task_id, timeout=5)
+            assert record.status == "succeeded", record.error
+            assert record.facts["sent_media"] == kinds
+            assert len(ctx.sent) == len(kinds) and len(fake.load_calls) == 1
+            assert not ctx.event_bus.events and not ctx.publish_notice_calls
 
     asyncio.run(scenario())
 
