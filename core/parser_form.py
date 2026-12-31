@@ -42,6 +42,8 @@ _PLATFORM_ALIASES: dict[str, str] = {}
 for _code in PLATFORM_DEFAULTS:
     _PLATFORM_ALIASES[_code.casefold()] = _code
     _PLATFORM_ALIASES[PLATFORM_DISPLAY_NAMES[_code].casefold()] = _code
+# 旧版本曾提供的平台名保留为可忽略项，避免已保存配置阻止解析器启动。
+_RETIRED_PLATFORM_NAMES = frozenset({"metube", "油管(metube)", "油管（metube）"})
 
 _INTEGER_RE = re.compile(r"[+-]?\d+")
 _TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
@@ -293,7 +295,10 @@ def _read_platform_selection(
         cleaned = item.strip()
         if not cleaned:
             continue
-        code = _PLATFORM_ALIASES.get(cleaned.casefold())
+        normalized = cleaned.casefold()
+        if normalized in _RETIRED_PLATFORM_NAMES:
+            continue
+        code = _PLATFORM_ALIASES.get(normalized)
         if code is None:
             unknown.append(cleaned)
         else:

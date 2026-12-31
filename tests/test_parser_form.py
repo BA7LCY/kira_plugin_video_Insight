@@ -157,6 +157,20 @@ def test_all_platform_advanced_fields_override_defaults():
     assert platforms["tiktok"]["video_codec_list"] == ["HEV"]
 
 
+def test_retired_metube_platform_names_are_ignored():
+    cfg = {
+        PARSER_SECTION_KEY: {
+            "disabled_platforms": ["B站", "油管(Metube)"],
+            "no_proxy_platforms": ["油管（Metube）", "metube"],
+        }
+    }
+    settings, error = build_parser_platform_settings(cfg)
+    assert error == ""
+    assert settings["bilibili"]["enable"] is False
+    assert settings["bilibili"].get("use_proxy") is None
+    assert "metube" not in settings
+
+
 @pytest.mark.parametrize(
     ("cfg", "fragment"),
     [
@@ -175,8 +189,8 @@ def test_all_platform_advanced_fields_override_defaults():
             "“关闭的平台”里有无法识别的平台：不存在的平台",
         ),
         (
-            {PARSER_SECTION_KEY: {"no_proxy_platforms": ["油管（Metube）"]}},
-            "无法识别的平台：油管（Metube）",
+            {PARSER_SECTION_KEY: {"no_proxy_platforms": ["不存在的平台"]}},
+            "无法识别的平台：不存在的平台",
         ),
         ({COOKIE_SECTION_KEY: []}, "“平台 Cookie”分组的格式不对"),
         ({COOKIE_SECTION_KEY: {"bilibili": 123}}, "“B站 Cookie”必须是文本"),
