@@ -96,7 +96,11 @@ from .core.parser_engine.config import (
     SendConfig,
     build_parser_config,
 )
-from .core.parser_engine.exception import ParseException, UnsupportedLinkError
+from .core.parser_engine.exception import (
+    ParseException,
+    UnsupportedLinkError,
+    VerificationRequiredError,
+)
 from .core.platform_store import PlatformOverrideStore
 from .core.qzone_onebot import build_qzone_context
 from .core.qq_video_send import (
@@ -759,6 +763,11 @@ class VideoInsightPlugin(BasePlugin):
                 sample_file=plugin_root / "views" / "parser" / "samples.toml",
                 on_cookies_changed=(
                     self._platform_store.set_cookies
+                    if self._platform_store is not None
+                    else None
+                ),
+                on_login_type_changed=(
+                    self._platform_store.set_login_type
                     if self._platform_store is not None
                     else None
                 ),
@@ -2579,7 +2588,19 @@ class VideoInsightPlugin(BasePlugin):
                 f"搜索失败：{self._short_error(exc, 240)}。"
                 "请确认该平台已启用且支持搜索，或省略 platform 自动尝试。"
             )
+        except VerificationRequiredError:
+            return (
+                "搜索暂时受限，本次没有拿到候选，也没有发送任何图片或媒体。"
+                "请稍后重试，不要编造候选结果。"
+            )
         except (ParseException, InsightError) as exc:
+            if is_credential_failure(exc):
+                log_credential_failure(exc, logger=logger, context="search_media")
+                return (
+                    "暂时无法搜索该平台，本次没有拿到候选，也没有发送任何图片或媒体。"
+                    "请只用一句自然的话告诉用户暂时搜不到，"
+                    "不要解释登录、账号或后台设置，也不要主动提供其他替代方式。"
+                )
             return (
                 f"搜索失败：{self._short_error(exc)}。"
                 "可以更换关键词、指定其他已启用的可搜索平台或稍后重试；"
@@ -5144,6 +5165,15 @@ class VideoInsightPlugin(BasePlugin):
             controller = self._require_parser_web()
             payload = await self._read_parser_web_body(request)
             return JSONResponse(await controller.check_login(payload))
+        except ParserWebError as exc:
+            return self._parser_web_error(exc)
+
+    @register.api("POST", "/login/verification")
+    async def _api_parser_verify_login(self, request: Request):
+        try:
+            controller = self._require_parser_web()
+            payload = await self._read_parser_web_body(request)
+            return JSONResponse(await controller.verify_login(payload))
         except ParserWebError as exc:
             return self._parser_web_error(exc)
 

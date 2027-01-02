@@ -16,6 +16,10 @@ class PlatformLoginError(ValueError):
 class PlatformVerificationRequired(PlatformLoginError):
     """Indicate that the platform requires an extra verification step."""
 
+    def __init__(self, message: str, *, verification: object | None = None) -> None:
+        super().__init__(message)
+        self.verification = verification
+
 
 class PlatformBrowserCookieRequired(PlatformLoginError):
     """Indicate that the platform requires an identifier from its browser session."""
@@ -27,6 +31,7 @@ class LoginPollState(StrEnum):
     WAITING = "waiting"
     SCANNED = "scanned"
     SUCCESS = "success"
+    REFUSED = "refused"
     EXPIRED = "expired"
 
 
@@ -53,6 +58,10 @@ class LoginPollResult:
 
     state: LoginPollState
     cookie_header: str = field(default="", repr=False)
+    qr_code: bytes | None = field(default=None, repr=False)
+    message: str | None = None
+    extend_seconds: int = 0
+    verification: object | None = field(default=None, repr=False)
 
 
 class QRLoginProvider(ABC):

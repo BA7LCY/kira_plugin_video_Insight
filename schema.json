@@ -148,7 +148,7 @@
           "Telegram",
           "Wallpaper"
         ],
-        "hint": "默认关闭 30 个平台（含默认禁用的 Telegram、Wallpaper；这些平台已内置，可在下方高级选项或平台页启用），其余 10 个平台（含红果、B站、抖音、GitHub 等）默认开启。在这里点选要停用的平台，没选中的就是启用；例如想停用抖音，就点选“抖音”。只影响解析相关功能，不影响视频理解。手工改配置文件写成不存在的平台名时，parse_link 会提示“关闭的平台”里有无法识别的平台并暂停，视频理解仍可用。"
+        "hint": "下列 40 个平台默认关闭 30 个，其余 10 个开启。选中即关闭，例如选“抖音”可停用抖音。CNB 另在“CNB高级选项”开启。手填不存在的平台名会暂停解析并提示错误，不影响视频理解。"
       },
       "no_proxy_platforms": {
         "type": "multi_select",
@@ -186,6 +186,7 @@
           "GitHub",
           "Gitee",
           "GitLab",
+          "CNB",
           "TikTok",
           "Instagram",
           "X",
@@ -403,6 +404,24 @@
         "name": "Wallpaper Cookie",
         "default": "",
         "hint": "Wallpaper"
+      },
+      "csdn": {
+        "type": "sensitive",
+        "name": "CSDN Cookie",
+        "default": "",
+        "hint": "默认留空，可在平台管理扫码。也可粘贴浏览器 Cookie，例如 UserName=...; UserToken=...。填错或过期时可能无法读取需要登录的内容。"
+      },
+      "cnblogs": {
+        "type": "sensitive",
+        "name": "博客园 Cookie",
+        "default": "",
+        "hint": "默认留空。搜索提示需要验证时，可填浏览器验证后的 Cookie，例如 zzk-captcha=...。只使用 zzk-captcha，填错或过期可能仍要求验证。"
+      },
+      "cnb": {
+        "type": "sensitive",
+        "name": "CNB Cookie",
+        "default": "",
+        "hint": "默认留空，搜索公开内容无需登录。可在平台管理用微信扫码，或粘贴浏览器 Cookie，例如 session=...。填错或过期可能无法读取详情；登录也不解析非公开仓库。"
       }
     }
   },
@@ -525,6 +544,49 @@
           "1080"
         ],
         "hint": "默认 720（最高 720p）。公众号文章里的原生视频只选画面短边不超过这个上限、文件大小和时长也不超限的版本，再从中挑最清晰的一档；没有符合的版本时不返回该视频。可选 270、480、720、1080，例如想优先省流量可填 270；填了列表以外的值，parse_link 会提示只能是 270、480、720 或 1080。只影响微信公众号。"
+      }
+    }
+  },
+  "parser_platform_csdn": {
+    "type": "section",
+    "name": "CSDN高级选项",
+    "collapsed": true,
+    "fields": {
+      "login_type": {
+        "type": "string",
+        "name": "扫码登录方式",
+        "default": "wechat",
+        "options": [
+          "wechat",
+          "app"
+        ],
+        "hint": "默认 wechat（微信），也可选 app（CSDN App），例如 app。填错会暂停解析并提示可选值。扫码弹窗切换后会保存，优先使用弹窗里选的方式。"
+      }
+    }
+  },
+  "parser_platform_cnblogs": {
+    "type": "section",
+    "name": "博客园高级选项",
+    "collapsed": true,
+    "fields": {
+      "user_agent": {
+        "type": "string",
+        "name": "浏览器标识",
+        "default": "",
+        "hint": "默认留空。可粘贴完成验证时浏览器的 User-Agent，例如 Mozilla/5.0。填错可能导致搜索失败或再次要求验证。"
+      }
+    }
+  },
+  "parser_platform_cnb": {
+    "type": "section",
+    "name": "CNB高级选项",
+    "collapsed": true,
+    "fields": {
+      "enable": {
+        "type": "switch",
+        "name": "启用 CNB",
+        "default": false,
+        "hint": "默认关闭。开启（true）后可搜索和解析公开仓库、Issue 和 PR；例如 true。关闭用 false，填错会暂停解析并提示错误。平台管理里的手动设置优先。"
       }
     }
   },

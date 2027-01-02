@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from video_insight_plugin.core.errors import ParserWebError
@@ -278,9 +278,10 @@ def test_platforms_list_enabled_and_management_catalog(tmp_path):
 
     everything = controller.platforms(include_disabled=True)
     assert [item["name"] for item in everything] == list(PLATFORM_DEFAULTS)
-    assert len(everything) == 40
+    assert len(everything) == 41
     by_name = {item["name"]: item for item in everything}
-    assert {"shipinhao", "wechat_article"} <= set(by_name)
+    assert {"shipinhao", "wechat_article", "cnb"} <= set(by_name)
+    assert by_name["cnb"]["enabled"] is False
     assert by_name["bilibili"]["enabled"] is True
     assert by_name["bilibili"]["can_configure"] is True
     assert by_name["bilibili"]["can_configure_cookies"] is True
@@ -288,6 +289,35 @@ def test_platforms_list_enabled_and_management_catalog(tmp_path):
     assert by_name["qzone"]["can_configure_cookies"] is True
     assert by_name["qqchannel"]["can_configure_cookies"] is False
     assert by_name["qqchannel"]["enabled"] is True
+
+
+def test_platform_login_type_validates_and_rolls_back(tmp_path):
+    save = Mock()
+    controller, _, config, _ = _controller(tmp_path, on_login_type_changed=save)
+    catalog = {item["name"]: item for item in controller.platforms(include_disabled=True)}
+    assert catalog["csdn"]["login_types"] == ["wechat", "app"]
+    assert catalog["csdn"]["login_type"] == "wechat"
+    assert catalog["bilibili"]["login_types"] == []
+    assert catalog["bilibili"]["login_type"] is None
+    assert all("login_types" not in item for item in controller.platforms())
+    for payload, code in [
+        ({"platform": "bilibili", "login_type": "app"}, "unsupported"),
+        ({"platform": "csdn", "login_type": 1}, "invalidInput"),
+        ({"platform": "csdn", "login_type": "unknown"}, "invalidInput"),
+        ({"platform": "csdn", "login_type": "app", "enabled": True}, "invalidInput"),
+    ]:
+        with pytest.raises(ParserWebError) as caught:
+            controller.save_platform_config(payload)
+        assert (caught.value.status_code, caught.value.code) == (400, code)
+    save.assert_not_called()
+    response = controller.save_platform_config({"platform": "csdn", "login_type": "app"})
+    assert response["login_type"] == config.parser.csdn.login_type == "app"
+    save.assert_called_once_with("csdn", "app")
+    save.side_effect = OSError("disk full")
+    with pytest.raises(ParserWebError) as caught:
+        controller.save_platform_config({"platform": "csdn", "login_type": "wechat"})
+    assert (caught.value.status_code, caught.value.code) == (500, "platformSaveFailed")
+    assert config.parser.csdn.login_type == "app"
 
 
 def test_save_platform_config_persists_cookies_and_toggles(tmp_path):
@@ -527,7 +557,7 @@ def test_search_paginates_and_assigns_candidate_ids(tmp_path):
             await controller.search({"platform": "bilibili", "keyword": "ok"})
         assert excinfo.value.code == "requestFailed"
         assert excinfo.value.status_code == 502
-        assert logger.exception.call_count == 1
+        assert logger.warning.call_count == 1
 
     asyncio.run(scenario())
 
@@ -1428,6 +1458,98 @@ def test_samples_only_include_enabled_platforms_with_cases(tmp_path):
         with pytest.raises(ParserWebError) as excinfo:
             await controller.samples()
         assert excinfo.value.code == "requestFailed"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [(LoginRequiredError, "loginRequired"), (VerificationRequiredError, "verificationRequired")],
+)
+def test_search_login_errors_are_not_network_failures(tmp_path, error, code):
+    async def scenario():
+        controller, service, _, logger = _controller(tmp_path)
+        service.searchable = [Platform("douyin", "抖音")]
+        service.search_error = error("Cookie: test-only")
+        with pytest.raises(ParserWebError) as caught:
+            await controller.search({"platform": "douyin", "keyword": "猫"})
+        assert (caught.value.code, caught.value.status_code) == (code, 403)
+        logger.exception.assert_not_called()
+        logger.warning.assert_not_called()
+        assert not controller._search_candidates
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("finish", ["success", "close", "disconnect", "cancel", "expired"])
+def test_login_verification_lifetime(tmp_path, finish):
+    async def scenario():
+        controller, service, _, logger = _controller(tmp_path)
+        public = {"id": "challenge", "type": "sms"}
+        verification = SimpleNamespace(
+            public_payload=lambda: public,
+            submit=AsyncMock(return_value={"success": True}),
+            cancel=Mock(),
+            secret="must-not-leak",
+        )
+        started = asyncio.Event()
+
+        async def login(platform):
+            yield LoginEvent(
+                LoginStatus.VERIFICATION_REQUIRED,
+                message="请完成验证",
+                verification=verification,
+            )
+            if finish == "cancel":
+                started.set()
+                await asyncio.Event().wait()
+            yield LoginEvent(LoginStatus.EXPIRED if finish == "expired" else LoginStatus.SUCCESS)
+
+        service.login = login
+        stream = controller.login_events("bilibili")
+        first = json.loads((await anext(stream)).removeprefix("data: "))
+        assert first == {
+            "status": "verification_required", "verification": public, "message": "请完成验证"
+        }
+        valid = {"id": "challenge", "result": "test-result"}
+        for bad, status, code in [
+            ([], 400, "invalidVerification"),
+            ({"id": "challenge", "result": 1234}, 400, "invalidVerification"),
+            ({"id": []}, 404, "verificationExpired"),
+            ({"id": "unknown"}, 404, "verificationExpired"),
+        ]:
+            with pytest.raises(ParserWebError) as caught:
+                await controller.verify_login(bad)
+            assert (caught.value.status_code, caught.value.code) == (status, code)
+        verification.submit.assert_not_awaited()
+        if finish == "success":
+            verification.submit.side_effect = RuntimeError("must-not-leak")
+            with pytest.raises(ParserWebError) as caught:
+                await controller.verify_login(valid)
+            assert (caught.value.status_code, caught.value.code) == (502, "requestFailed")
+            assert "must-not-leak" not in str(logger.warning.call_args)
+            verification.submit.side_effect = None
+            assert await controller.verify_login(valid) == {"success": True}
+            verification.submit.assert_awaited_with("test-result")
+        if finish == "close":
+            await controller.close()
+            await controller.close()
+            verification.cancel.assert_called_once_with()
+        elif finish == "cancel":
+            pending = asyncio.create_task(anext(stream))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        elif finish in {"success", "expired"}:
+            assert [json.loads(line.removeprefix("data: ")) async for line in stream] == [
+                {"status": finish}
+            ]
+        await stream.aclose()
+        verification.cancel.assert_called_once_with()
+        with pytest.raises(ParserWebError) as caught:
+            await controller.verify_login(valid)
+        assert (caught.value.status_code, caught.value.code) == (404, "verificationExpired")
 
     asyncio.run(scenario())
 

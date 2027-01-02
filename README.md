@@ -2,9 +2,9 @@
 
 # Video Insight 视界解读
 
-看懂视频 · 听懂音频 · 解析 40 个平台的链接
+看懂视频 · 听懂音频 · 解析 41 个平台的链接
 
-![version](https://img.shields.io/badge/version-1.3.0-4e9a06)
+![version](https://img.shields.io/badge/version-1.4.0-4e9a06)
 [![KiraAI](https://img.shields.io/badge/KiraAI-%E2%89%A53.5.0-3d7fbf)](https://github.com/KiraAI-Dev/KiraAI)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776ab)](https://www.python.org/)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-9aa0a6)](LICENSE)
@@ -21,12 +21,12 @@
 > [!WARNING]
 > 本插件和文档由 AI 生成，内容仅供参考，请仔细甄别。
 
-**Video Insight** 是 KiraAI 的音视频理解、链接解析与搜索插件。
+**Video Insight** 适用于 KiraAI。
 只注册三个 AI 主动工具，不监听消息、不自动理解音视频。
 
 | 工具 | 作用 |
 | --- | --- |
-| `video_understand` | 后台理解视频或音频，完成后通知当前会话；支持直链、B 站、40 个平台链接、`local_path`、追问和时间段 |
+| `video_understand` | 后台理解视频或音频，完成后通知当前会话；支持直链、B 站、41 个平台链接、`local_path`、追问和时间段 |
 | `parse_link` | 解析链接或按 `candidate_index` 取最近候选；返回标题、摘要、作者、正文、评论和媒体直链等 JSON，可下载、异步发送或提交视频理解 |
 | `search_media` | 跨平台搜索、翻页、发候选图或按编号直接发送媒体 |
 
@@ -48,7 +48,7 @@
 | “03:00 到 05:30 讲了什么？” | `video_understand(..., start_sec=180, end_sec=330)` | 只分析指定片段；最多 5 段、每段 300 秒，也可用 `segments=[[开始, 结束], ...]` |
 | “再详细说说刚才那个视频” | `video_understand(session_id=上次结果的编号, question=...)` | 复用同一聊天媒体（不重下；时间段不变时原生复用已上传文件），可沿用或更换时间段 |
 | “帮我把这个链接解析一下” | `parse_link(url=链接)` | 返回外部 JSON；默认不下载、不发送、不理解 |
-| “把这个视频发出来” | `parse_link(url=链接, send_media=["video"])` | 立即返回；后台下载并发送首条主要媒体；成功或取消不通知，最终失败或结果未确认时异步通知 AI |
+| “把这个视频发出来” | `parse_link(url=链接, send_media=["video"])` | 后台发送首条主要媒体，失败或未确认时通知 AI |
 | “顺便看看链接里的视频讲了什么” | `parse_link(url=链接, understand=true, question=...)` | 解析并提交首个视频理解；同时设 `send_media` 时后台先发送再提交理解 |
 | “帮我找找猫的视频” | `search_media(keyword="猫 视频")` | 默认发编号候选图，选好后按编号调用 `parse_link` |
 | “搜猫，发第二条视频” | `search_media(keyword="猫", candidate_index=2, send_media=["video"])` | 直接选中本页第二条，不发卡 |
@@ -75,7 +75,7 @@
 
 ## 配置速查
 
-在 KiraAI 插件配置页填写，schema 有各项完整说明。
+在插件配置页填写。
 
 | 分组 | 关键项与默认值 |
 | --- | --- |
@@ -87,9 +87,10 @@
 | `section_search` | `result_limit=9`（1–18）、`budget_sec=45`（5–50，不超宿主工具超时） |
 | `section_parser` | 关闭的平台`disabled_platforms`、`proxy=""`、不走代理的平台`no_proxy_platforms=[]`、`max_duration_sec=2700`、`max_comments=5`（抓取与展示）、`fetch_comment_replies=false`、`search_count=18`、`qq_video_send_timeout_sec=180`、`dedupe_window_sec=300`、`ttl_hours=72`、`ytdlp_fallback=false` |
 
-共 40 个平台，默认启用 10 个，另有 30 个默认关闭；
+共 41 个平台，默认启用 10 个，另有 31 个默认关闭；
 关闭的平台、不走代理的平台、代理、高级选项在表单里，旧版的“平台覆盖设置”已经移除。
-红果默认开启；Telegram、Wallpaper 默认关闭，Telegram 私密链接可用可选 telethon。
+CNB 默认关闭，在「CNB高级选项」开启或在平台管理启用，仅支持公开仓库、Issue 和 PR。
+CSDN 默认微信扫码，可选 app；博客园搜索遇验证可填 zzk-captcha 和对应浏览器标识。
 平台 Cookie 按需填写；QQ 空间可由适配器自动读取，失败回退；
 Cookie、代理和高级选项可选，填错时 `parse_link` 会指明字段并暂停解析。
 解析文件存 `downloads`，临时缓存存 `parser/tmp`，按 `section_parser.ttl_hours` 清理（默认 72 小时，0 表示不自动清理）；
@@ -126,7 +127,7 @@ Cookie、代理和高级选项可选，填错时 `parse_link` 会指明字段并
   ** 不发送解析结果信息卡，不提供模型组切换；平台管理、Cookie、扫码登录与预览在「万能解析」页；
   一次只用 `section_vision` 的一个模型。
   音频沿用同一工具，兼容接口需支持音频输入。
-  搜索覆盖 26 个平台（默认启用 3 个，见 [PARSERS.md](PARSERS.md)），缺 Cookie、改版或登录态时返回提示或空结果；
+  搜索覆盖 28 个平台（默认启用 7 个），部分需登录，详见 [平台表](PARSERS.md)；
   解析和封面仍校验内网与大小/时长，清晰度只用平台已有版本，不二压、不绕过限制。
 
 ### 大文件与反向代理
@@ -156,8 +157,8 @@ Cloudflare Free/Pro 默认上限约 100 MB，且可能超时；
 
 ## 开发与测试
 
-需要 Python 3.12+。
-在运行 KiraAI 的环境装好 `requirements.txt`，在插件目录运行：
+先装好 `requirements.txt`。
+在插件目录运行：
 
 ```bash
 python -m pytest tests -q
@@ -177,5 +178,5 @@ QQ 协议端/文件下载、QQ 旧搜索卡撤回、Gemini / Files API、Nginx /
 - [Ghost-Downloader-3](https://github.com/XiaoYouChR/Ghost-Downloader-3)（GPL-3.0）：
   下载超时与重试参考。
 
-外部程序 FFmpeg / ffprobe 由使用者自行安装。
+FFmpeg 需自行安装。
 分发本插件或其修改版时，请遵守 AGPL-3.0 的源码提供要求。

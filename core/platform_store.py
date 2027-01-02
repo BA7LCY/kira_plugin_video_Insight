@@ -1,7 +1,7 @@
-"""保存 WebUI 里修改过的平台启停和 Cookie。
+"""保存 WebUI 里修改过的平台启停、登录方式和 Cookie。
 
 这些值不改写 KiraAI 的插件配置（宿主的配置保存会重载插件），而是单独存到插件
-数据目录；启动时叠加在基础平台设置之上。WebUI 里的平台启停和 Cookie 因此优先于
+数据目录；启动时叠加在基础平台设置之上。WebUI 里的平台启停、登录方式和 Cookie 因此优先于
 配置页的对应字段。
 """
 
@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from .parser_engine.platform_defaults import COOKIE_PLATFORMS, PLATFORM_DEFAULTS
+from .parser_engine.platform_defaults import COOKIE_PLATFORMS, LOGIN_TYPES, PLATFORM_DEFAULTS
 
 _MAX_COOKIE_LENGTH = 65536
 
@@ -25,7 +25,7 @@ class PlatformStoreError(OSError):
 
 
 class PlatformOverrideStore:
-    """把平台启停和 Cookie 覆盖项保存为插件数据目录下的 JSON。"""
+    """把平台启停、登录方式和 Cookie 覆盖项保存为插件数据目录下的 JSON。"""
 
     VERSION = 1
 
@@ -35,6 +35,7 @@ class PlatformOverrideStore:
         self._lock = threading.Lock()
         self._enabled: dict[str, bool] = {}
         self._cookies: dict[str, str] = {}
+        self._login_types: dict[str, str] = {}
 
     @property
     def path(self) -> Path:
@@ -45,6 +46,7 @@ class PlatformOverrideStore:
         with self._lock:
             self._enabled = {}
             self._cookies = {}
+            self._login_types = {}
             if not self._path.exists():
                 return
             try:
@@ -68,6 +70,12 @@ class PlatformOverrideStore:
                     "Video Insight ignored WebUI platform settings: invalid structure"
                 )
                 return
+            login_types = data.get("login_types", {})
+            if isinstance(login_types, dict):
+                self._login_types = {
+                    code: value for code, value in login_types.items()
+                    if value in LOGIN_TYPES.get(code, ())
+                }
             for code, value in enabled.items():
                 if (
                     isinstance(code, str)
@@ -110,6 +118,9 @@ class PlatformOverrideStore:
         for code, cookies in self._cookies.items():
             if code in merged and code in COOKIE_PLATFORMS:
                 merged[code]["cookies"] = cookies
+        for code, login_type in self._login_types.items():
+            if code in merged:
+                merged[code]["login_type"] = login_type
         return merged
 
     def set_enabled(self, platform: str, enabled: bool) -> None:
@@ -140,12 +151,27 @@ class PlatformOverrideStore:
             self._write(self._enabled, next_cookies)
             self._cookies = next_cookies
 
-    def _write(self, enabled: Mapping[str, bool], cookies: Mapping[str, str]) -> None:
+    def set_login_type(self, platform: str, login_type: str) -> None:
+        """与平台开关共用原子写入，不触发宿主重载。"""
+        if login_type not in LOGIN_TYPES.get(platform, ()):
+            raise PlatformStoreError("平台不支持该登录方式")
+        with self._lock:
+            updated = {**self._login_types, platform: login_type}
+            self._write(self._enabled, self._cookies, updated)
+            self._login_types = updated
+
+    def _write(
+        self, enabled: Mapping[str, bool], cookies: Mapping[str, str],
+        login_types: Mapping[str, str] | None = None,
+    ) -> None:
         payload = {
             "version": self.VERSION,
             "enabled": dict(enabled),
             "cookies": dict(cookies),
         }
+        selected = self._login_types if login_types is None else login_types
+        if selected:
+            payload["login_types"] = dict(selected)
         text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
         tmp_path = self._path.with_name(self._path.name + ".tmp")
         try:

@@ -56,6 +56,7 @@ from .parser_engine.models import (
     VideoContent,
 )
 from .parser_engine.parsers.base import BaseParser
+from .parser_engine.platform_defaults import LOGIN_TYPES
 from .parser_engine.service import ParserService
 from .parser_engine.utils.counts import interaction_count_labels
 from .parser_engine.utils.gallery import iter_content_items
@@ -334,6 +335,7 @@ class ParserWebController:
         self.jobs: dict[str, ParseJob] = {}
         self._search_candidates: OrderedDict[str, SearchEntry] = OrderedDict()
         self._preview_files: OrderedDict[str, PreviewFile] = OrderedDict()
+        self._login_verifications: dict[str, Any] = {}
         self.preview_url_prefix = preview_url_prefix.rstrip("/") + "/"
 
     async def close(self) -> None:
@@ -347,6 +349,9 @@ class ParserWebController:
         self.jobs.clear()
         self._search_candidates.clear()
         self._preview_files.clear()
+        for verification in self._login_verifications.values():
+            verification.cancel()
+        self._login_verifications.clear()
 
     def platforms(self, include_disabled: bool = False) -> list[dict[str, Any]]:
         """列出已启用平台；管理模式下返回包含禁用平台的完整目录。"""
@@ -388,15 +393,22 @@ class ParserWebController:
             else None,
         }
         if managed:
+            login_types = (
+                LOGIN_TYPES.get(name, ())
+                if item is not None and "login_type" in item.raw_data()
+                else ()
+            )
             payload.update(
                 enabled=enabled,
                 can_configure=configured,
                 can_configure_cookies=item is not None and "cookies" in item.raw_data(),
+                login_type=(item.login_type or login_types[0]) if login_types else None,
+                login_types=list(login_types),
             )
         return payload
 
     def save_platform_config(self, payload: Any) -> dict[str, Any]:
-        """保存平台启停或 Cookie 并返回平台的最新公开状态。"""
+        """保存平台启停、登录方式或 Cookie 并返回平台的最新公开状态。"""
         if not isinstance(payload, dict):
             raise ParserWebError("invalidInput", 400)
         name = payload.get("platform")
@@ -412,6 +424,7 @@ class ParserWebController:
         keys = set(payload)
         cookies_text: str | None = None
         enabled_value: bool | None = None
+        login_type: str | None = None
         if keys == {"platform", "enabled"}:
             enabled = payload["enabled"]
             if not isinstance(enabled, bool):
@@ -436,12 +449,22 @@ class ParserWebController:
             ):
                 raise ParserWebError("invalidCookie", 400)
             cookies_text = cookies.strip()
+        elif keys == {"platform", "login_type"}:
+            item = getattr(self.config.parser, name)
+            login_types = LOGIN_TYPES.get(name, ())
+            if not login_types or "login_type" not in item.raw_data():
+                raise ParserWebError("unsupported", 400)
+            login_type = payload["login_type"]
+            if not isinstance(login_type, str) or login_type not in login_types:
+                raise ParserWebError("invalidInput", 400)
         else:
             raise ParserWebError("invalidInput", 400)
 
         try:
             if enabled_value is not None:
                 self.service.set_platform_enabled(parser_type, enabled_value)
+            elif login_type is not None:
+                self.config.set_login_type(name, login_type)
             else:
                 assert cookies_text is not None
                 if not self.service.set_platform_cookies(name, cookies_text):
@@ -484,8 +507,14 @@ class ParserWebController:
             posts = await self.service.search(
                 platform, keyword.strip(), page=page, count=count
             )
+        except LoginRequiredError:
+            raise ParserWebError("loginRequired", 403) from None
+        except VerificationRequiredError:
+            raise ParserWebError("verificationRequired", 403) from None
         except Exception as exc:
-            self.logger.exception(f"Parser search failed for {platform}")
+            self.logger.warning(
+                f"Parser search failed for {platform} ({type(exc).__name__})"
+            )
             raise ParserWebError("requestFailed", 502) from exc
         now = monotonic()
         candidates = self._search_candidates
@@ -1111,14 +1140,29 @@ class ParserWebController:
             raise ParserWebError("loginUnavailable", 404)
 
         async def events() -> AsyncGenerator[str, None]:
+            verification_ids: list[str] = []
             try:
                 async with aclosing(self.service.login(platform)) as updates:
                     async for update in updates:
-                        data: dict[str, str] = {"status": update.status.value}
+                        data: dict[str, Any] = {"status": update.status.value}
+                        if update.message:
+                            data["message"] = update.message
                         if update.status == LoginStatus.QR_READY and update.qr_code:
                             data["qr"] = base64.b64encode(update.qr_code).decode(
                                 "ascii"
                             )
+                        if (
+                            update.status == LoginStatus.VERIFICATION_REQUIRED
+                            and update.verification is not None
+                        ):
+                            payload = update.verification.public_payload()
+                            verification_id = payload.get("id")
+                            if isinstance(verification_id, str) and verification_id:
+                                self._login_verifications[verification_id] = (
+                                    update.verification
+                                )
+                                verification_ids.append(verification_id)
+                            data["verification"] = payload
                         yield f"data: {json.dumps(data)}\n\n"
             except Exception as exc:  # noqa: BLE001 - SSE 异常要转成失败事件
                 self.logger.warning(
@@ -1126,8 +1170,35 @@ class ParserWebController:
                     f"({type(exc).__name__})"
                 )
                 yield 'data: {"status":"failed"}\n\n'
+            finally:
+                for verification_id in verification_ids:
+                    verification = self._login_verifications.pop(verification_id, None)
+                    if verification is not None:
+                        verification.cancel()
 
         return events()
+
+    async def verify_login(self, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ParserWebError("invalidVerification", 400)
+        verification_id = payload.get("id")
+        verification = (
+            self._login_verifications.get(verification_id)
+            if isinstance(verification_id, str)
+            else None
+        )
+        if verification is None:
+            raise ParserWebError("verificationExpired", 404)
+        result = payload.get("result")
+        if not isinstance(result, str):
+            raise ParserWebError("invalidVerification", 400)
+        try:
+            return await verification.submit(result)
+        except Exception as exc:
+            self.logger.warning(
+                f"Parser login verification failed ({type(exc).__name__})"
+            )
+            raise ParserWebError("requestFailed", 502) from None
 
 
 __all__ = ["ParserWebController"]

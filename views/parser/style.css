@@ -813,6 +813,30 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
 .scan-dialog .dialog-heading { padding-inline-start: 18px; }
 .scan-heading h2 { overflow-wrap: anywhere; }
 .login-body { display: grid; justify-items: center; gap: 14px; padding: 20px 18px 24px; text-align: center; }
+.login-modes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--platform-canvas);
+}
+.login-modes[hidden] { display: none; }
+.login-mode {
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.login-mode:not(:disabled):is(:hover, :focus-visible) { color: inherit; background: var(--hover-tint); }
+.login-mode[aria-pressed="true"] { color: var(--accent); background: var(--surface); border-color: var(--border); }
 .login-stage {
   display: grid;
   place-items: center;
@@ -831,6 +855,30 @@ dialog::backdrop { background: rgb(0 0 0 / .55); }
 .login-status[data-state="scanned"] { color: var(--accent); }
 .login-status[data-state="success"] { color: var(--credential-success); font-weight: 700; }
 .login-status:is([data-state="failed"], [data-state="save_failed"], [data-state="credentials_rejected"]) { color: var(--error); }
+.login-verification { display: grid; justify-items: center; gap: 10px; width: 100%; }
+.login-verification[hidden] { display: none; }
+.login-verification-widget { display: grid; place-items: center; width: 100%; min-height: 48px; }
+.login-verification-widget:empty { min-height: 0; }
+.login-body, .login-verification, .login-verification-widget, .sms-verification { grid-template-columns: minmax(0, 1fr); }
+.login-captcha { width: 100%; height: min(380px, 60vh); border: 0; }
+.login-verification .status { overflow-wrap: anywhere; }
+.sms-verification { display: grid; gap: 10px; width: min(100%, 320px); }
+.sms-verification-hint { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.sms-verification-row { display: flex; gap: 8px; }
+.sms-verification-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--platform-canvas);
+  color: inherit;
+  font-size: 16px;
+  letter-spacing: 0.12em;
+  text-align: center;
+}
+.sms-verification-resend { color: var(--accent); background: transparent; border-color: transparent; }
+.sms-verification :is(button, input):disabled { cursor: not-allowed; opacity: 0.6; }
 .image-dialog { width: fit-content; min-width: 96px; min-height: 64px; max-width: calc(100% - 24px); padding: 10px; }
 .image-dialog img { display: block; max-width: min(100%, 1100px); max-height: min(85vh, calc(100vh - 100px)); object-fit: contain; margin-inline: auto; }
 .image-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-bottom: 6px; }

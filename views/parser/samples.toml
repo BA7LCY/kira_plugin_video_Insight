@@ -79,6 +79,10 @@ url = "https://live.bilibili.com/23585383"
 desc = "B 站番剧分集介绍。"
 url = "https://www.bilibili.com/bangumi/play/ep812"
 
+[bilibili.toy]
+desc = "B 站 Toy 互动作品页面。"
+url = "https://www.bilibili.com/toy/weiren"
+
 [douyin.explicit_id]
 desc = "识别显式标注的抖音作品 ID。"
 url = "aweme_id:7521023890996514083"
@@ -562,6 +566,14 @@ url = "https://www.youtube.com/watch?v=EKkzbbLYPuI"
 [v2ex.topic]
 desc = "V2EX 公开主题。"
 url = "https://www.v2ex.com/t/1246997"
+
+[cnb.issue]
+desc = "CNB 公开 Issue，包含正文图片与评论。"
+url = "https://cnb.cool/cnb/feedback/-/issues/1"
+
+[cnb.pull_request]
+desc = "CNB 公开 Pull Request，包含评论、审查与行内评论。"
+url = "https://cnb.cool/v5.0/npc/-/pulls/86"
 
 [steam.store]
 desc = "《黑神话：悟空》Steam 商店页，包含截图、预告片和玩家评测。"

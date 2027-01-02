@@ -15,7 +15,7 @@ from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
 
 from .compat import logger
-from .platform_defaults import PLATFORM_DEFAULTS
+from .platform_defaults import LOGIN_TYPES, PLATFORM_DEFAULTS
 
 
 class ParserConfigError(ValueError):
@@ -30,6 +30,7 @@ _PARSER_ITEM_FIELDS: frozenset[str] = frozenset(
         "use_proxy",
         "cookies",
         "user_agent",
+        "login_type",
         "use_original_image",
         "video_codec_list",
         "video_quality",
@@ -74,6 +75,7 @@ _OVERRIDE_TYPES: dict[str, str] = {
     "delete_after_fetch": "bool",
     "nsfw": "str",
     "user_agent": "str",
+    "login_type": "str",
     "api_id": "str",
     "api_hash": "str",
     "allow_private": "bool",
@@ -285,6 +287,7 @@ class PluginConfig:
         timezone_info: tzinfo | None = None,
         plugin_dir: Path | None = None,
         sample_file: Path | None = None,
+        on_login_type_changed: Callable[[str, str], None] | None = None,
         on_cookies_changed: Callable[[str, str], None] | None = None,
         on_platform_enabled_changed: Callable[[str, bool], None] | None = None,
     ) -> None:
@@ -325,6 +328,7 @@ class PluginConfig:
         self.collection = collection or CollectionConfig()
         self.send = send or SendConfig()
         self.translate = translate or TranslateConfig()
+        self._on_login_type_changed = on_login_type_changed
         self._on_cookies_changed = on_cookies_changed
         self._on_platform_enabled_changed = on_platform_enabled_changed
 
@@ -361,6 +365,15 @@ class PluginConfig:
                 item.cookies = previous
                 raise
         return True
+
+    def set_login_type(self, platform: str, login_type: str) -> None:
+        """先保存再更新内存，写入失败时保留原登录方式。"""
+        if login_type not in LOGIN_TYPES.get(platform, ()):
+            raise ParserConfigError("平台不支持该登录方式")
+        item = getattr(self.parser, platform)
+        if self._on_login_type_changed is not None:
+            self._on_login_type_changed(platform, login_type)
+        item.login_type = login_type
 
     def notify_platform_enabled(self, platform: str, enabled: bool) -> None:
         """通知调用方保存平台启停；没有回调时只保留内存状态。"""

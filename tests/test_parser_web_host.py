@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -178,6 +178,7 @@ def test_host_loads_parser_page_assets_and_requires_auth(host):
         "app.js",
         "api.js",
         "platforms.js",
+        "verification.js",
         "bridge-shim.js",
         "ui.js",
         "icons.js",
@@ -235,6 +236,16 @@ def test_host_platform_catalog_toggles_cookies_and_persistence(host):
 
     store_path = host.data_dir / "webui" / "platforms.json"
     assert not store_path.exists()
+    assert catalog["csdn"]["login_types"] == ["wechat", "app"]
+    mode = client.post(
+        _api("platforms/config"),
+        json={"platform": "csdn", "login_type": "app"},
+        headers=AUTH,
+    )
+    assert mode.status_code == 200
+    assert mode.json()["login_type"] == "app"
+    stored = json.loads(store_path.read_text(encoding="utf-8"))
+    assert stored["login_types"]["csdn"] == "app"
 
     enabled = client.post(
         _api("platforms/config"),
@@ -269,6 +280,7 @@ def test_host_platform_catalog_toggles_cookies_and_persistence(host):
             headers=AUTH,
         ).json()
     }
+    assert refreshed["csdn"]["login_type"] == "app"
     assert refreshed["qzone"]["enabled"] is True
     assert refreshed["bilibili"]["credential_status"] == "unverified"
 
@@ -384,6 +396,60 @@ def test_host_samples_check_login_and_login_sse(host, monkeypatch):
     assert base64.b64decode(payloads[0]["qr"]) == qr_png
     assert payloads[1] == {"status": "success"}
     assert calls == ["bilibili"]
+
+
+def test_host_login_verification_requires_auth_and_a_live_stream(host):
+    client = host.client
+    path = _api("login/verification")
+    body = {"id": "fake", "result": "test-only"}
+    submit = AsyncMock(return_value={"success": True})
+    controller = host.instance._parser_web
+    controller._login_verifications["fake"] = SimpleNamespace(submit=submit, cancel=Mock())
+    assert client.post(path, json=body).status_code == 401
+    submit.assert_not_awaited()
+    response = client.post(path, json=body, headers=AUTH)
+    assert response.status_code == 200
+    assert response.json() == {"success": True}
+    submit.assert_awaited_once_with("test-only")
+    invalid = client.post(path, json={"id": "fake"}, headers=AUTH)
+    assert invalid.status_code == 400
+    assert invalid.json() == {"detail": "invalidVerification"}
+    expired = client.post(path, json={"id": "stale"}, headers=AUTH)
+    assert expired.status_code == 404
+    assert expired.json() == {"detail": "verificationExpired"}
+
+
+def test_host_search_access_errors_are_neutral_for_tools(host, monkeypatch):
+    module_name = host.instance.__class__.__module__
+    root = module_name.rsplit(".", 1)[0]
+    errors = importlib.import_module(f"{root}.core.parser_engine.exception")
+    parser = host.instance._parser
+    logger = Mock()
+    monkeypatch.setattr(importlib.import_module(module_name), "logger", logger)
+    douyin = next(p for p in parser.searchable_platforms() if p.name == "douyin")
+    monkeypatch.setattr(parser, "searchable_platforms", lambda: [douyin])
+    for exception, code, expected in [
+        (errors.LoginRequiredError, "loginRequired", "暂时无法搜索"),
+        (errors.VerificationRequiredError, "verificationRequired", "搜索暂时受限"),
+    ]:
+        search = AsyncMock(side_effect=exception("Cookie: test-secret-value"))
+        monkeypatch.setattr(parser, "search", search)
+        response = host.client.post(
+            _api("search"), json={"platform": "douyin", "keyword": "猫"}, headers=AUTH
+        )
+        assert response.status_code == 403
+        assert response.json() == {"detail": code}
+        for platform in ("douyin", ""):
+            result = asyncio.run(
+                host.instance._tool_search_media(
+                    SimpleNamespace(sid="test:dm:1"), keyword="猫", platform=platform
+                )
+            )
+            assert expected in result
+            assert "没有发送" in result
+            assert "test-secret-value" not in result and "Cookie" not in result
+            assert "扫码" not in result
+    assert "test-secret-value" not in str(logger.mock_calls)
 
 
 def test_host_search_and_server_thumbnail_preview(host, monkeypatch):

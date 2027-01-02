@@ -93,8 +93,13 @@
       "loginStates": {
         "starting": "正在生成二维码…",
         "qr_ready": "请使用平台 App 扫码",
+        "qr_ready_wechat": "请使用微信扫码登录",
+        "qr_ready_app": "请使用 CSDN App 扫码登录",
         "scanned": "已扫码，请在 App 中确认",
+        "scanned_wechat": "已扫码，请在微信中确认",
+        "scanned_app": "已扫码，请在 CSDN App 中确认",
         "success": "登录成功",
+        "refused": "已拒绝扫码登录",
         "expired": "二维码已过期",
         "timeout": "登录超时",
         "failed": "登录失败",
@@ -113,7 +118,27 @@
       "searchFinished": "没有更多搜索结果",
       "searchPlays": "次播放",
       "searchFailed": "搜索失败，请稍后重试",
-      "copyCode": "复制代码"
+      "copyCode": "复制代码",
+      "loginModeLabel": "扫码登录方式",
+      "loginTypes": {
+        "wechat": "微信登录",
+        "app": "CSDN App 登录"
+      },
+      "searchLoginRequired": "搜索需要登录，请先在平台管理中配置 Cookie 或扫码登录",
+      "startVerification": "重新打开验证",
+      "verificationFailed": "验证未通过，请重试",
+      "smsCodeLabel": "短信验证码",
+      "smsCodePlaceholder": "请输入 {length} 位验证码",
+      "smsCodeVerify": "验证",
+      "smsCodeResend": "重新发送",
+      "smsCodeResending": "发送中…",
+      "smsCodeSent": "验证码已重新发送。",
+      "smsCodeSentTo": "验证码已发送至 {mobile}。",
+      "smsCodeHint": "请输入短信验证码。",
+      "smsCodeInvalid": "请输入完整的 {length} 位数字验证码。",
+      "verificationPrompt": "请在下方完成安全验证",
+      "verificationPending": "验证通过，正在等待登录结果…",
+      "verificationExpired": "验证已过期，请重新扫码。"
     }
   }
 }

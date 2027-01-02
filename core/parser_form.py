@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from .parser_engine.platform_defaults import (
     COOKIE_PLATFORMS,
+    LOGIN_TYPES,
     DEFAULT_DISABLED_PLATFORMS,
     PLATFORM_DEFAULTS,
     PLATFORM_DISPLAY_NAMES,
@@ -31,11 +32,16 @@ PLATFORM_LABEL_OPTIONS: tuple[str, ...] = tuple(
     PLATFORM_DISPLAY_NAMES[code] for code in PLATFORM_DEFAULTS
 )
 DEFAULT_DISABLED_LABELS: tuple[str, ...] = tuple(
-    PLATFORM_DISPLAY_NAMES[code] for code in DEFAULT_DISABLED_PLATFORMS
+    PLATFORM_DISPLAY_NAMES[code] for code in DEFAULT_DISABLED_PLATFORMS if code != "cnb"
 )
 COOKIE_FIELD_NAMES: dict[str, str] = {
     code: f"{PLATFORM_DISPLAY_NAMES[code]} Cookie" for code in COOKIE_PLATFORMS
 }
+
+# 旧版关闭名单无法区分新平台和已手动启用的平台，CNB 单独选择是否启用。
+DISABLED_LABEL_OPTIONS = tuple(
+    name for name in PLATFORM_LABEL_OPTIONS if name != PLATFORM_DISPLAY_NAMES["cnb"]
+)
 
 # 同时接受平台代码和中文显示名，方便手工改配置时仍能工作。
 _PLATFORM_ALIASES: dict[str, str] = {}
@@ -110,6 +116,9 @@ PLATFORM_FIELD_SPECS: dict[str, tuple[FieldSpec, ...]] = {
             "video_quality", "清晰度上限", "choice", options=_WECHAT_VIDEO_QUALITIES
         ),
     ),
+    "csdn": (FieldSpec("login_type", "扫码登录方式", "choice", options=LOGIN_TYPES["csdn"]),),
+    "cnblogs": (FieldSpec("user_agent", "浏览器标识", "text"),),
+    "cnb": (FieldSpec("enable", "启用 CNB", "switch"),),
     "telegram": (
         FieldSpec("allow_private", "允许解析私密群组和频道", "switch"),
         FieldSpec("respect_single_param", "按 ?single 只取一条", "switch"),
@@ -433,6 +442,7 @@ __all__ = [
     "COOKIE_FIELD_NAMES",
     "COOKIE_SECTION_KEY",
     "DEFAULT_DISABLED_LABELS",
+    "DISABLED_LABEL_OPTIONS",
     "PARSER_SECTION_KEY",
     "PLATFORM_FIELD_SPECS",
     "PLATFORM_LABEL_OPTIONS",

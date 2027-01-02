@@ -38,6 +38,47 @@ def _base_settings():
     }
 
 
+@pytest.mark.parametrize("platform", ["csdn", "cnblogs", "cnb"])
+def test_login_overrides_preserve_platform_options(tmp_path, platform):
+    store = _store(tmp_path)
+    store.load()
+    store.set_enabled(platform, True)
+    store.set_cookies(platform, "sample=value")
+    reloaded = _store(tmp_path)
+    reloaded.load()
+    base = {platform: {"enable": False, "use_proxy": False}}
+    assert reloaded.apply(base)[platform] == {
+        "enable": True, "use_proxy": False, "cookies": "sample=value"
+    }
+    assert not base[platform]["enable"]
+
+
+def test_login_choice_survives_restart_and_save_failure(tmp_path, monkeypatch):
+    from video_insight_plugin.core.parser_engine.config import PluginConfig, build_parser_config
+
+    store = _store(tmp_path)
+    config = PluginConfig(
+        data_dir=tmp_path, parser=build_parser_config({}),
+        on_login_type_changed=store.set_login_type,
+    )
+    assert config.parser.csdn.login_type == "wechat"
+    config.set_login_type("csdn", "app")
+    store.set_enabled("csdn", True)
+    store.set_cookies("csdn", "test=mock")
+    reloaded = _store(tmp_path)
+    reloaded.load()
+    base = {"csdn": {"enable": False, "login_type": "wechat"}}
+    expected = {"enable": True, "login_type": "app", "cookies": "test=mock"}
+    assert reloaded.apply(base)["csdn"] == expected
+    with pytest.raises(PlatformStoreError):
+        store.set_login_type("csdn", "invalid")
+    monkeypatch.setattr(store, "_write", Mock(side_effect=PlatformStoreError("写入失败")))
+    with pytest.raises(PlatformStoreError):
+        config.set_login_type("csdn", "wechat")
+    assert config.parser.csdn.login_type == "app"
+    assert store.apply(base)["csdn"] == expected
+
+
 def test_store_persists_enabled_flags_and_cookies(tmp_path):
     logger = _logger()
     store = _store(tmp_path, logger)

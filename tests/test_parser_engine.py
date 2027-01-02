@@ -20,7 +20,7 @@ from video_insight_plugin.core.parser_engine.service import ParserService
 
 
 def test_platform_defaults_keep_optional_integrations_disabled():
-    assert len(PLATFORM_DEFAULTS) == 40
+    assert len(PLATFORM_DEFAULTS) == 41
     disabled = {
         name
         for name, defaults in PLATFORM_DEFAULTS.items()
@@ -75,7 +75,7 @@ def test_build_platform_nodes_applies_overrides_and_proxy_defaults():
     )
     by_name = {node["__template_key"]: node for node in nodes}
 
-    assert len(nodes) == 40
+    assert len(nodes) == 41
     assert by_name["bilibili"]["enable"] is False
     assert by_name["bilibili"]["use_proxy"] is False
     assert by_name["douyin"]["video_quality"] == "1080p"
@@ -139,8 +139,13 @@ def test_parser_service_registers_all_enabled_platforms_and_routes(tmp_path):
             registered_names = {cls.platform.name for cls in classes}
 
             assert registered_names == set(PLATFORM_DEFAULTS)
-            assert len(classes) == 40
+            assert len(classes) == 41
             assert len(expected) == 10
+            searchable = {p.platform.name for p in classes if p.search is not BaseParser.search}
+            assert len(searchable) == 28
+            assert {"cnb", "cnblogs"} <= searchable
+            assert {p.name for p in service.searchable_platforms()} == searchable & expected
+            assert len(searchable & expected) == 7
             assert {"coolapk", "lofter", "qzone", "telegram", "wallpaper"}.isdisjoint(expected)
             assert service._init_errors == {}
             assert service.platforms() == sorted(expected)
@@ -170,6 +175,7 @@ DISPATCH_SAMPLES = {
     "acfun": "https://www.acfun.cn/v/ac39477926",
     "allcpp": "https://www.allcpp.cn/d/1749197.do",
     "bilibili": "https://www.bilibili.com/video/BV1uukYzeEHo",
+    "cnb": "https://cnb.cool/example/project",
     "cnblogs": "https://www.cnblogs.com/skywang12345/p/3311268.html",
     "coolapk": "https://www.coolapk.com/feed/71586575",
     "csdn": "https://blog.csdn.net/blogdevteam/article/details/126135357",

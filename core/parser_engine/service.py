@@ -27,7 +27,13 @@ from .cache import (
 )
 from .compat import logger
 from .config import PluginConfig
-from .exception import ParseException, SizeLimitException, UnsupportedLinkError
+from .exception import (
+    LoginRequiredError,
+    ParseException,
+    SizeLimitException,
+    UnsupportedLinkError,
+    VerificationRequiredError,
+)
 from .models import (
     Author,
     Comment,
@@ -324,7 +330,8 @@ class ParserService:
         """在一个或逐个可搜索平台中查找候选。
 
         指定 platform_name 时只搜索该平台；省略时按启用顺序逐个尝试，返回
-        首个非空平台的结果，并记录尝试过的平台。单个平台失败只写日志并继续。
+        首个非空平台的结果，并记录尝试过的平台。单个平台失败后继续，若没有
+        任何候选且遇到登录或验证限制，则把首个限制交给调用方处理。
         """
         if not self._initialized:
             await self.initialize()
@@ -346,6 +353,7 @@ class ParserService:
             )
 
         attempted: list[str] = []
+        access_error: LoginRequiredError | VerificationRequiredError | None = None
         for platform in available:
             attempted.append(platform.name)
             try:
@@ -356,10 +364,12 @@ class ParserService:
                     count=count,
                 )
             except Exception as exc:
+                if isinstance(exc, (LoginRequiredError, VerificationRequiredError)):
+                    access_error = access_error or exc
                 logger.warning(
-                    "Platform search failed for %s: %s",
+                    "Platform search failed for %s (%s)",
                     platform.name,
-                    exc,
+                    type(exc).__name__,
                 )
                 continue
             if results:
@@ -368,6 +378,8 @@ class ParserService:
                     platform=platform.name,
                     attempted_platforms=attempted,
                 )
+        if access_error is not None:
+            raise access_error
         return SearchBatch(attempted_platforms=attempted)
 
     async def search_with_fallback(

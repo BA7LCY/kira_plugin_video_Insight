@@ -23,6 +23,7 @@ from video_insight_plugin.core.parser_form import (
     COOKIE_FIELD_NAMES,
     COOKIE_SECTION_KEY,
     DEFAULT_DISABLED_LABELS,
+    DISABLED_LABEL_OPTIONS,
     PARSER_SECTION_KEY,
     PLATFORM_FIELD_SPECS,
     PLATFORM_LABEL_OPTIONS,
@@ -45,7 +46,7 @@ def test_default_and_empty_config_enable_10_platforms():
         assert settings.parser_platform_settings_error == ""
         platforms = settings.parser_platform_settings
         assert list(platforms) == list(PLATFORM_DEFAULTS)
-        assert len(platforms) == 40
+        assert len(platforms) == 41
         disabled = {code for code, item in platforms.items() if not item["enable"]}
         assert disabled == set(PLATFORM_DEFAULTS) - {"bilibili", "douyin", "kuaishou", "xiaohongshu", "xiaoheihe", "weibo", "zhihu", "wechat_article", "hongguo", "github"}
         for item in platforms.values():
@@ -111,10 +112,26 @@ def test_form_selectors_use_display_names_and_accept_codes():
     assert "cookies" not in platforms["douyin"]
 
 
-def test_explicit_empty_disabled_list_enables_every_platform():
+def test_old_empty_disabled_list_preserves_existing_platforms_without_enabling_cnb():
     platforms, error = _build({PARSER_SECTION_KEY: {"disabled_platforms": []}})
     assert error == ""
-    assert all(item["enable"] for item in platforms.values())
+    assert {key for key, item in platforms.items() if not item["enable"]} == {"cnb"}
+
+
+def test_new_platform_options_are_explicit_and_validated():
+    platforms, error = _build({
+        "parser_platform_cnb": {"enable": True},
+        "parser_platform_csdn": {"login_type": "app"},
+        "parser_platform_cnblogs": {"user_agent": "Mozilla/5.0"},
+        COOKIE_SECTION_KEY: {"cnblogs": "zzk-captcha=sample"},
+    })
+    assert not error
+    assert platforms["cnb"]["enable"] is True
+    assert platforms["csdn"]["login_type"] == "app"
+    assert platforms["cnblogs"]["user_agent"] == "Mozilla/5.0"
+    assert platforms["cnblogs"]["cookies"] == "zzk-captcha=sample"
+    _, error = _build({"parser_platform_csdn": {"login_type": "unknown"}})
+    assert "扫码登录方式" in error
 
 
 def test_all_platform_advanced_fields_override_defaults():
@@ -327,11 +344,11 @@ def test_schema_metadata_matches_form_specs():
 
     parser_fields = schema[PARSER_SECTION_KEY]["fields"]
     labels = list(PLATFORM_LABEL_OPTIONS)
-    assert len(labels) == 40
+    assert len(labels) == 41
     for key in ("disabled_platforms", "no_proxy_platforms"):
         spec = parser_fields[key]
         assert spec["type"] == "multi_select"
-        assert spec["options"] == labels
+        assert spec["options"] == (list(DISABLED_LABEL_OPTIONS) if key == "disabled_platforms" else labels)
         assert isinstance(spec["default"], list)
     assert parser_fields["disabled_platforms"]["default"] == list(
         DEFAULT_DISABLED_LABELS

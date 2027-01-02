@@ -95,8 +95,13 @@
         "browser_cookie_required": "Return to Platform management and configure a Cookie from the platform's website.",
         "starting": "Generating QR code…",
         "qr_ready": "Scan with the platform app.",
+        "qr_ready_wechat": "Scan with WeChat to sign in.",
+        "qr_ready_app": "Scan with the CSDN app to sign in.",
         "scanned": "Scanned. Confirm in the app.",
+        "scanned_wechat": "Scanned. Confirm in WeChat.",
+        "scanned_app": "Scanned. Confirm in the CSDN app.",
         "success": "Signed in.",
+        "refused": "Login declined.",
         "expired": "The QR code expired.",
         "timeout": "Sign-in timed out.",
         "failed": "Sign-in failed.",
@@ -113,7 +118,27 @@
       "searchFinished": "No more results",
       "searchPlays": "plays",
       "searchFailed": "Search failed. Try again shortly.",
-      "copyCode": "Copy code"
+      "copyCode": "Copy code",
+      "loginModeLabel": "QR sign-in method",
+      "loginTypes": {
+        "wechat": "WeChat sign-in",
+        "app": "CSDN app sign-in"
+      },
+      "searchLoginRequired": "Search requires sign-in. Configure a Cookie or sign in from Platform management first.",
+      "startVerification": "Reopen verification",
+      "verificationFailed": "Verification failed. Try again.",
+      "smsCodeLabel": "SMS verification code",
+      "smsCodePlaceholder": "Enter the {length}-digit code",
+      "smsCodeVerify": "Verify",
+      "smsCodeResend": "Resend",
+      "smsCodeResending": "Sending…",
+      "smsCodeSent": "Verification code resent.",
+      "smsCodeSentTo": "A code was sent to {mobile}.",
+      "smsCodeHint": "Enter the SMS verification code.",
+      "smsCodeInvalid": "Enter all {length} digits.",
+      "verificationPrompt": "Complete the security check below.",
+      "verificationPending": "Verified. Waiting for sign-in…",
+      "verificationExpired": "Verification expired. Scan the QR code again."
     }
   }
 }
